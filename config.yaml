@@ -8,6 +8,7 @@ paths:
   results_dir: results          # every measurement, stamped (committed)
   changelog: data/changelog.sqlite   # history of every live insert/update/delete (local, not committed)
   workspaces: data/workspaces.sqlite # companies and their hashed API keys       (env: WORKSPACES_DB)
+  files: data/files                  # photos uploaded to workspaces              (env: FILES_DIR)
 
 qdrant:
   url: http://127.0.0.1:6333    # never "localhost" on Windows: +2 s per call (IPv6 fallback)   (env: QDRANT_URL)
@@ -76,4 +77,5 @@ groq:
   judge_model: openai/gpt-oss-120b   # RAGAS judge — the SAME judge for every compared mode
   dev_model: openai/gpt-oss-20b      # test runs (separate free-tier quota)
   answer_model: qwen/qwen3.8-27b     # optional grounded answers (separate quota)
+  vision_model: qwen/qwen3.8-27b     # describes uploaded photos and answers with them (reads images)
   min_remaining_requests: 50         # scripts stop safely before the daily quota runs out

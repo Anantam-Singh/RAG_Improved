@@ -25,5 +25,7 @@ httpx
 pytest
 psutil
 pypdf==7.3.1
+pillow==12.3.0
+pillow-heif==1.8.1
 python-docx==1.2.0
 python-multipart
