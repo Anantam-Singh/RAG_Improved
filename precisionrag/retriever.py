@@ -99,7 +99,7 @@ class Retriever:
     def search(self, query: str, mode: str = "hybrid_rerank", k: int | None = None, category: str | None = None,
                source: str | None = None, fusion: str | None = None, weights: dict | None = None,
                depth: int | None = None, prefetch: int | None = None, topic=None, source_type: str | None = None,
-               corpus: str | None = None, auto_topic: int = 0) -> SearchResult:
+               corpus: str | None = None, auto_topic: int = 0, workspace: str | None = None) -> SearchResult:
         """auto_topic=N: predict the question's N most likely topics and search only passages tagged with them
         (ignored when a topic is given explicitly)."""
         if mode not in MODES:
@@ -116,7 +116,7 @@ class Retriever:
             a = time.perf_counter(); qv = self.dense.encode_query(query); t["embed_dense"] = time.perf_counter() - a
             a = time.perf_counter(); predicted = query_topics(qv, top=auto_topic)
             topic = [name for name, _ in predicted]; t["route"] = time.perf_counter() - a
-        flt = make_filter(category, source, topic, source_type, corpus)
+        flt = make_filter(category, source, topic, source_type, corpus, workspace)
 
         if mode == "dense":
             if qv is None:
@@ -162,7 +162,8 @@ class Retriever:
             params = {"fusion": fusion, "weights": weights, "prefetch": prefetch, "rrf_k": r["rrf_k"],
                       **({"rerank_depth": depth} if rerank else {})}
             if rerank:   # "no relevant passage" signal: the best reranker score vs the profile's tuned threshold
-                thr = self.profile.get("abstain_below_docs" if corpus == "internal" else "abstain_below")
+                docs = corpus == "internal" or workspace is not None
+                thr = self.profile.get("abstain_below_docs" if docs else "abstain_below")
                 params.update(answerable_check(hits, thr if thr is not None else self.profile.get("abstain_below")))
 
         t["total"] = time.perf_counter() - t0

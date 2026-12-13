@@ -94,10 +94,12 @@ class Updater:
 
     # ------------------------------------------------------------------ whole documents (uploaded files)
     def upsert_document(self, text: str, doc_id: str, title: str, filename: str | None = None, source: str = "upload",
-                        corpus: str = "internal", chunk_words: int = 180, overlap_words: int = 40) -> dict:
+                        corpus: str = "internal", chunk_words: int = 180, overlap_words: int = 40,
+                        extra: dict | None = None) -> dict:
         """A file becomes N overlapping chunks, each its own point (ID = UUID5(doc_id#i)). Uploading the same doc_id
         again is a new version: chunks are overwritten in place and any leftover chunks of a longer old version are
-        deleted, so no stale text can be retrieved. Identical content is skipped."""
+        deleted, so no stale text can be retrieved. Identical content is skipped. `extra` is added to every chunk's
+        payload (e.g. the workspace it belongs to)."""
         from .documents import chunk_text
         t0 = time.perf_counter()
         chunks = [c for c in (clean(c) for c in chunk_text(text, chunk_words, overlap_words)) if c]
@@ -115,7 +117,7 @@ class Updater:
         payloads = [{"doc_id": doc_id, "passage_id": None, "chunk": i, "n_chunks": len(chunks), "title": title,
                      "filename": filename, "kind": "document", "source": source, "category": "document",
                      "version": version, "updated_at": now, "content_hash": content_hash(c), "doc_hash": doc_hash,
-                     "text": c, **tags_for(dv[i], source, corpus)} for i, c in enumerate(chunks)]
+                     "text": c, **tags_for(dv[i], source, corpus), **(extra or {})} for i, c in enumerate(chunks)]
         self.store.upsert(payloads, dv, sv, wait=True)
         old_n = (old.get("n_chunks") or 1) if old else 0
         if old_n > len(chunks):                                   # the new version is shorter: drop the extra chunks

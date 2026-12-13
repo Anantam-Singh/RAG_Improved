@@ -16,7 +16,11 @@ PAYLOAD_INDEXES = {"category": models.PayloadSchemaType.KEYWORD,
                    "doc_id": models.PayloadSchemaType.KEYWORD,
                    "topic": models.PayloadSchemaType.KEYWORD,          # extra tags (precisionrag/tags.py)
                    "source_type": models.PayloadSchemaType.KEYWORD,
-                   "corpus": models.PayloadSchemaType.KEYWORD}
+                   "corpus": models.PayloadSchemaType.KEYWORD,
+                   "chunk": models.PayloadSchemaType.INTEGER,
+                   "slug": models.PayloadSchemaType.KEYWORD,
+                   # multi-tenant: every company's documents carry their workspace id; Qdrant groups them per tenant
+                   "workspace": models.KeywordIndexParams(type=models.KeywordIndexType.KEYWORD, is_tenant=True)}
 FILTER_FIELDS = ("category", "source", "topic", "source_type", "corpus")
 
 
@@ -29,11 +33,12 @@ def to_sparse(emb) -> models.SparseVector:
     return models.SparseVector(indices=emb.indices.tolist(), values=emb.values.tolist())
 
 
-def make_filter(category=None, source=None, topic=None, source_type=None, corpus=None) -> models.Filter | None:
+def make_filter(category=None, source=None, topic=None, source_type=None, corpus=None,
+                workspace=None) -> models.Filter | None:
     """Pre-retrieval filter (applied INSIDE Qdrant's search). Each field: one value, or a list = any of them."""
     must = []
-    for key, v in (("category", category), ("source", source), ("topic", topic), ("source_type", source_type),
-                   ("corpus", corpus)):
+    for key, v in (("workspace", workspace), ("category", category), ("source", source), ("topic", topic),
+                   ("source_type", source_type), ("corpus", corpus)):
         if not v:
             continue
         match = models.MatchAny(any=list(v)) if isinstance(v, (list, tuple)) else models.MatchValue(value=v)
