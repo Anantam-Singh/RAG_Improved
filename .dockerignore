@@ -1,0 +1,10 @@
+.git
+.venv
+.cache
+.env
+data
+qdrant_storage
+docs
+**/__pycache__
+*.log
+results/*.log
