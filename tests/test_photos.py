@@ -121,8 +121,19 @@ def test_asking_with_your_own_photo():
     with patch("precisionrag.images.brief", return_value="a cracked phone screen") as b, \
          patch("precisionrag.images.answer_with_images", return_value={"answer": "Your photo shows a cracked screen."}) as a:
         r = client.post("/v1/ask", headers=h, json={"question": "is this covered?", "image": attached}).json()
-    assert b.called and "cracked phone screen" in v1.STATE["retriever"].search.call_args.args[0]
+    queries = [c.args[0] for c in v1.STATE["retriever"].search.call_args_list]
+    assert b.called and any("cracked phone screen" in q for q in queries) and "is this covered?" in queries
     assert r["with_photo"] and r["found"] is False and r["answer"].startswith("Your photo")
-    assert a.call_args.args[1] == [] and a.call_args.args[3] is not None    # no passages; the user's photo is sent
+    assert len(a.call_args.args[1]) == 1 and a.call_args.args[3] is not None   # closest passage + the user's photo
     bad = client.post("/v1/ask", headers=h, json={"question": "x", "image": "data:image/jpeg;base64,!!!"})
     assert bad.status_code == 400
+
+
+def test_a_photo_question_that_uses_a_passage_counts_as_found():
+    _, h = new_ws()
+    v1.STATE["retriever"].search.return_value.to_dict.return_value = {
+        "hits": [HIT], "params": {"answerable": False}, "timings_ms": {"total": 30}}
+    with patch("precisionrag.images.brief", return_value="a hotel bill"), \
+         patch("precisionrag.images.answer_with_images", return_value={"answer": "Up to 180 euros a night [1]."}):
+        r = client.post("/v1/ask", headers=h, json={"question": "is this bill within policy?", "image": img.data_url(photo())}).json()
+    assert r["found"] is True and r["sources"][0]["title"] == "Travel Policy"

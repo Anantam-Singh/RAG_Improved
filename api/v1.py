@@ -259,17 +259,25 @@ def ask(body: Question, ws: dict = Depends(workspace)):
             raise HTTPException(400, str(e))
         query = f"{body.question} {img.brief(user_photo)}".strip()     # what the photo shows becomes search words
     res = STATE["retriever"].search(query, mode="hybrid_rerank", k=5, workspace=ws["id"]).to_dict()
+    if user_photo is not None and query != body.question:   # the question alone may match better than question + photo
+        alt = STATE["retriever"].search(body.question, mode="hybrid_rerank", k=5, workspace=ws["id"]).to_dict()
+        if alt["hits"] and (not res["hits"] or alt["hits"][0]["score"] > res["hits"][0]["score"]):
+            res = alt
     sources = [_source(h) for h in res["hits"]]
     found = bool(sources) and (res["params"] or {}).get("answerable", True) is not False
     out = {"question": body.question, "found": found, "sources": sources if found else sources[:3],
            "search_ms": round(res["timings_ms"].get("total", 0)), "with_photo": user_photo is not None}
     if not found and user_photo is None:
         return {**out, "answer": None, "total_ms": round((time.perf_counter() - t0) * 1000)}
-    used = sources if found else []
+    # with the user's own photo, the closest passages go to the model even below the threshold: it decides from
+    # what it sees whether they apply, and must still say when they don't
+    used = sources if found else (sources[:3] if user_photo is not None else [])
     photos = {s["n"]: img.shrink(b) for s in used if s["photo"] and (b := STATE["images"].get(ws["id"], s["document"]))}
     if photos or user_photo:
         a = img.answer_with_images(body.question, [s["text"] for s in used], photos, user_photo)
     else:
         a = grounded_answer(body.question, [s["text"] for s in used])
-    return {**out, "answer": clean_answer(a.get("answer")), "error": a.get("error"),
-            "total_ms": round((time.perf_counter() - t0) * 1000)}
+    answer = clean_answer(a.get("answer"))
+    if not found and used and answer and re.search(r"\[\d+\]", answer):   # the model did use a passage
+        out.update(found=True, sources=used)
+    return {**out, "answer": answer, "error": a.get("error"), "total_ms": round((time.perf_counter() - t0) * 1000)}
