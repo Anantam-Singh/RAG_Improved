@@ -92,6 +92,57 @@ class Updater:
                 "source_type": payload["source_type"], "ms": round((time.perf_counter() - t0) * 1000, 1),
                 "index_version": iv, **prev}
 
+    # ------------------------------------------------------------------ whole documents (uploaded files)
+    def upsert_document(self, text: str, doc_id: str, title: str, filename: str | None = None, source: str = "upload",
+                        corpus: str = "internal", chunk_words: int = 180, overlap_words: int = 40) -> dict:
+        """A file becomes N overlapping chunks, each its own point (ID = UUID5(doc_id#i)). Uploading the same doc_id
+        again is a new version: chunks are overwritten in place and any leftover chunks of a longer old version are
+        deleted, so no stale text can be retrieved. Identical content is skipped."""
+        from .documents import chunk_text
+        t0 = time.perf_counter()
+        chunks = [c for c in (clean(c) for c in chunk_text(text, chunk_words, overlap_words)) if c]
+        if not chunks:
+            raise ValueError("no text could be extracted from this document")
+        doc_hash = content_hash(text)
+        old = self.get(doc_id)
+        if old and old.get("doc_hash") == doc_hash and old.get("title") == title:
+            return {"status": "unchanged", "doc_id": doc_id, "version": old["version"], "chunks": old.get("n_chunks", 1),
+                    "ms": round((time.perf_counter() - t0) * 1000, 1), "index_version": INDEX_VERSION}
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        version = (old.get("version", 1) + 1) if old else 1
+        dv = self.dense.encode_passages(chunks)
+        sv = self.sparse.encode_passages(chunks)
+        payloads = [{"doc_id": doc_id, "passage_id": None, "chunk": i, "n_chunks": len(chunks), "title": title,
+                     "filename": filename, "kind": "document", "source": source, "category": "document",
+                     "version": version, "updated_at": now, "content_hash": content_hash(c), "doc_hash": doc_hash,
+                     "text": c, **tags_for(dv[i], source, corpus)} for i, c in enumerate(chunks)]
+        self.store.upsert(payloads, dv, sv, wait=True)
+        old_n = (old.get("n_chunks") or 1) if old else 0
+        if old_n > len(chunks):                                   # the new version is shorter: drop the extra chunks
+            self.store.delete_ids([point_id(doc_id, i) for i in range(len(chunks), old_n)])
+        iv = _bump()
+        status = "updated" if old else "inserted"
+        self._log(doc_id, status, version, text[:20000], payloads[0], iv)
+        return {"status": status, "doc_id": doc_id, "version": version, "chunks": len(chunks), "title": title,
+                "ms": round((time.perf_counter() - t0) * 1000, 1), "index_version": iv}
+
+    def list_documents(self, corpus: str = "internal", limit: int = 500) -> list[dict]:
+        """One row per document (its first chunk), newest first."""
+        from qdrant_client import models
+        flt = models.Filter(must=[models.FieldCondition(key="corpus", match=models.MatchValue(value=corpus)),
+                                  models.FieldCondition(key="chunk", match=models.MatchValue(value=0))])
+        pts, _ = self.store.client.scroll(self.store.collection, scroll_filter=flt, limit=limit, with_payload=True,
+                                          with_vectors=False)
+        rows = [{"doc_id": p.payload.get("doc_id"), "title": p.payload.get("title") or p.payload.get("doc_id"),
+                 "filename": p.payload.get("filename"), "kind": p.payload.get("kind", "passage"),
+                 "version": p.payload.get("version", 1), "updated_at": p.payload.get("updated_at"),
+                 "chunks": p.payload.get("n_chunks", 1), "topic": p.payload.get("topic"),
+                 "source": p.payload.get("source"), "preview": (p.payload.get("text") or "")[:220]} for p in pts]
+        return sorted(rows, key=lambda r: r["updated_at"] or "", reverse=True)
+
+    def document_chunks(self, doc_id: str) -> list[dict]:
+        return sorted((p.payload for p in self.store.get_doc(doc_id, limit=1000)), key=lambda p: p.get("chunk", 0))
+
     def delete(self, doc_id: str) -> dict:
         t0 = time.perf_counter()
         old = self.get(doc_id)

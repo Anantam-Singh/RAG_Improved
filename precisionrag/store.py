@@ -58,16 +58,22 @@ class Store:
         self._q = s["qdrant"]
 
     # ---------------------------------------------------------------- collection lifecycle
-    def recreate(self) -> None:
+    def recreate(self, quantization: str | None = None) -> None:
+        """quantization="int8": int8 copy of the dense vectors in RAM, float32 originals on disk (results/scale/:
+        −29% Qdrant memory at 500k, MRR@10 unchanged). Default comes from config.yaml qdrant.quantization."""
+        q = quantization if quantization is not None else self._q.get("quantization", "none")
         if self.client.collection_exists(self.collection):
             self.client.delete_collection(self.collection)
+        int8 = q == "int8"
         self.client.create_collection(
             self.collection,
             vectors_config={DENSE: models.VectorParams(
-                size=get_settings()["models"]["dense_dim"], distance=models.Distance.COSINE,
+                size=get_settings()["models"]["dense_dim"], distance=models.Distance.COSINE, on_disk=int8 or None,
                 hnsw_config=models.HnswConfigDiff(m=self._q["hnsw_m"], ef_construct=self._q["hnsw_ef_construct"]))},
             # IDF is computed by Qdrant from the live collection, so BM25 stays correct after upserts/deletes
             sparse_vectors_config={SPARSE: models.SparseVectorParams(modifier=models.Modifier.IDF)},
+            quantization_config=models.ScalarQuantization(scalar=models.ScalarQuantizationConfig(
+                type=models.ScalarType.INT8, quantile=0.99, always_ram=True)) if int8 else None,
         )
         for field, schema in PAYLOAD_INDEXES.items():
             self.client.create_payload_index(self.collection, field, schema)
@@ -97,10 +103,21 @@ class Store:
         self.client.delete(self.collection, wait=True, points_selector=models.FilterSelector(filter=models.Filter(
             must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))])))
 
-    def get_doc(self, doc_id: str) -> list:
-        points, _ = self.client.scroll(self.collection, limit=100, with_payload=True, scroll_filter=models.Filter(
+    def delete_ids(self, ids: list[str]) -> None:
+        if ids:
+            self.client.delete(self.collection, wait=True, points_selector=models.PointIdsList(points=ids))
+
+    def get_doc(self, doc_id: str, limit: int = 100) -> list:
+        points, _ = self.client.scroll(self.collection, limit=limit, with_payload=True, scroll_filter=models.Filter(
             must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]))
         return points
+
+    def ensure(self) -> bool:
+        """Creates the collection (empty, with all payload indexes) if it does not exist yet. True if created."""
+        if self.exists():
+            return False
+        self.recreate()
+        return True
 
     # ---------------------------------------------------------------- reads
     def search_dense(self, qvec: list[float], limit: int, flt=None, exact: bool = False):
