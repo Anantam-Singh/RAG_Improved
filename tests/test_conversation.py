@@ -181,23 +181,14 @@ def test_questions_in_other_languages_are_searched_in_english_and_in_their_own()
     assert "language the question is written in" in c.call_args.args[0][0]["content"]
 
 
-def test_partial_answers_are_shown_but_count_as_gaps():
-    assert answer.split_partial("[partial] The policy allows 2 days [1].") == (True, "The policy allows 2 days [1].")
-    assert answer.split_partial("**[Partial]** x") == (True, "x")
-    assert answer.split_partial("Five days [1].") == (False, "Five days [1].")
-    pieces = ["[par", "tial", "] The policy", " allows 2 days [1]."]
-    assert "".join(answer.strip_partial_stream(iter(pieces))) == "The policy allows 2 days [1]."
-    assert "".join(answer.strip_partial_stream(iter(["[1", "] says five days."]))) == "[1] says five days."
-    assert "".join(answer.strip_partial_stream(iter(["Yes", "."]))) == "Yes."
-    _, h = new_ws()
-    v1.STATE["retriever"].search.return_value.to_dict.return_value = {
-        "hits": [HIT], "params": {"answerable": True}, "timings_ms": {"total": 30}}
-    reply = "[partial] The policy allows 2 remote days a week [1]; it does not name specific days."
-    with patch("precisionrag.llm.complete", return_value={"text": reply}):
-        r = client.post("/v1/ask", headers=h, json={"question": "Can I work remotely on Fridays?", "follow_ups": False}).json()
-    assert r["found"] and r["partial"] and r["answer"].startswith("The policy") and r["cited"] == [1]
-    with patch("precisionrag.llm.stream", return_value=iter(["[partial", "] The policy", " allows 2 days [1]."])):
-        body = client.post("/v1/ask/stream", headers=h, json={"question": "Fridays remote ok?", "follow_ups": False}).text
-    assert "[partial" not in body.split("event: done")[0] and '"partial": true' in body
-    summary = v1.STATE["questions"].summary(v1.STATE["registry"].resolve(h["X-API-Key"])["id"], 30)
-    assert any("Fridays" in q["question"] for q in summary["unanswered"])     # the admin sees the gap
+def test_answer_prompt_allows_partial_answers_without_guessing():
+    for system in (answer.SYSTEM, answer.SYSTEM_CHAT):
+        assert "only part of the question" in system and "without guessing" in system and answer.REFUSAL in system
+        assert "[partial]" not in system         # a tag made the model refuse clear answers (see PARTIAL_RULE)
+
+
+def test_and_inside_a_question_is_not_a_follow_up():
+    h = [{"q": "What plans do we sell?", "a": "Three plans [1]."}]
+    assert not answer.needs_rewrite("What is the difference between Phase 1 and Phase 2 of the project?", h)
+    assert answer.needs_rewrite("and for express orders?", h) and answer.needs_rewrite("How much is it?", h)
+    assert "different topic" in answer.SYSTEM_CHAT
