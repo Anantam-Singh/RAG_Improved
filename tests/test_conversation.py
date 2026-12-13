@@ -122,3 +122,31 @@ def test_model_refusal_counts_as_not_found_but_still_suggests():
         r = client.post("/v1/ask", headers=h, json={"question": "parking at the office?"}).json()
     assert r["found"] is False and r["answer"] is None and r["declined"] and r["follow_ups"] == ["What is the hotel limit?"]
     assert answer.is_refusal("The retrieved passages do not contain the answer") and not answer.is_refusal("Refunds take 5 days [1].")
+
+
+def test_repeated_question_is_answered_from_cache_until_documents_change():
+    ws, h = new_ws()
+    search = v1.STATE["retriever"].search
+    search.return_value.to_dict.return_value = {"hits": [HIT], "params": {"answerable": True}, "timings_ms": {"total": 30}}
+    with patch("precisionrag.llm.complete", return_value={"text": "Up to 180 euros [1]."}) as c:
+        first = client.post("/v1/ask", headers=h, json={"question": "Hotel limit?", "follow_ups": False}).json()
+        calls = (search.call_count, c.call_count)
+        again = client.post("/v1/ask", headers=h, json={"question": "hotel   limit", "follow_ups": False}).json()
+        assert again["cached"] and again["answer"] == first["answer"] and (search.call_count, c.call_count) == calls
+        streamed = client.post("/v1/ask/stream", headers=h, json={"question": "hotel limit?", "follow_ups": False}).text
+        assert '"cached": true' in streamed and (search.call_count, c.call_count) == calls
+        v1.STATE["registry"].bump(ws["id"])                       # a document changed
+        fresh = client.post("/v1/ask", headers=h, json={"question": "hotel limit?", "follow_ups": False}).json()
+        assert "cached" not in fresh and search.call_count > calls[0]
+        n = search.call_count                                     # follow-ups depend on the conversation: never cached
+        client.post("/v1/ask", headers=h, json={"question": "hotel limit?", "follow_ups": False,
+                                                "history": [{"q": "a", "a": "b"}]})
+        assert search.call_count > n
+
+
+def test_adding_or_deleting_a_document_clears_cached_answers():
+    ws, h = new_ws()
+    before = v1.STATE["registry"].content_version(ws["id"])
+    v1.STATE["docs"].delete.return_value = {"status": "deleted", "doc_id": "travel-policy"}
+    client.delete("/v1/documents/travel-policy", headers=h)
+    assert v1.STATE["registry"].content_version(ws["id"]) == before + 1

@@ -62,6 +62,7 @@ class Registry:
         self.path = p if p.is_absolute() else ROOT / p
         self.path.parent.mkdir(parents=True, exist_ok=True)
         db.init(self.path, SCHEMA)
+        self._migrate()
         from .accounts import Accounts
         self.accounts = Accounts(self.path)        # people, sign-ins, members and invitations (same database)
 
@@ -91,6 +92,25 @@ class Registry:
         with self._conn() as c:
             row = c.execute("SELECT * FROM workspaces WHERE key_hash=?", (_hash(key),)).fetchone()
         return self._public(row) if row else None
+
+    def _migrate(self) -> None:
+        with self._conn() as c:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(workspaces)")}
+            if "content_version" not in cols:
+                try:
+                    c.execute("ALTER TABLE workspaces ADD COLUMN content_version INTEGER NOT NULL DEFAULT 0")
+                except Exception:      # another process added it at the same moment
+                    pass
+
+    def bump(self, wid: str) -> None:
+        """A document was added, changed or deleted: cached answers for this workspace no longer apply."""
+        with self._conn() as c:
+            c.execute("UPDATE workspaces SET content_version = content_version + 1 WHERE id=?", (wid,))
+
+    def content_version(self, wid: str) -> int:
+        with self._conn() as c:
+            row = c.execute("SELECT content_version FROM workspaces WHERE id=?", (wid,)).fetchone()
+        return row[0] if row else -1
 
     def rename(self, wid: str, name: str) -> dict:
         with _lock, self._conn() as c:

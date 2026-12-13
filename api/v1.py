@@ -165,7 +165,9 @@ def _submit(ws: dict, kind: str, info: dict, work) -> dict:
 
 def _add_text(wid: str, slug: str, text: str, title: str, **kw) -> dict:
     STATE["images"].delete(wid, slug)          # a photo replaced by a text document of the same name
-    return STATE["docs"].add(wid, slug, text, title, **kw)
+    r = STATE["docs"].add(wid, slug, text, title, **kw)
+    STATE["registry"].bump(wid)
+    return r
 
 
 def _add_photo(wid: str, slug: str, data: bytes, title: str, filename: str) -> dict:
@@ -174,7 +176,9 @@ def _add_photo(wid: str, slug: str, data: bytes, title: str, filename: str) -> d
     desc = img.describe(p["model"], title) if img.descriptions_enabled() else None
     STATE["images"].save(wid, slug, p["store"])
     text = img.index_text(title, desc, p["taken"], p["width"], p["height"])
-    return {**STATE["docs"].add(wid, slug, text, title, filename=filename, source="photo"), "photo": True}
+    r = STATE["docs"].add(wid, slug, text, title, filename=filename, source="photo")
+    STATE["registry"].bump(wid)
+    return {**r, "photo": True}
 
 
 @router.post("/documents", status_code=202, dependencies=[Depends(upload_limit)])
@@ -268,6 +272,7 @@ def delete_document(doc_id: str, ws: dict = Depends(editor)):
     r = STATE["docs"].delete(ws["id"], doc_id)
     if r["status"] == "not_found":
         raise HTTPException(404, "document not found")
+    STATE["registry"].bump(ws["id"])
     return r
 
 
@@ -309,14 +314,22 @@ def ask(body: Question, ws: dict = Depends(workspace)):
     Send the earlier turns as `history` and follow-up questions ("and for managers?") are understood in context.
     If nothing relevant is found, `found` is false and, without an attached photo, the language model is not called."""
     t0 = time.perf_counter()
+    ms = lambda: round((time.perf_counter() - t0) * 1000)   # noqa: E731
+    key = _cache_key(body, ws)
+    if key and (hit := _cache_get(key)):
+        return {**hit, "cached": True, "total_ms": ms()}
     p = _prepare(body, ws)
     if p["messages"] is None:
-        return {**p["out"], "answer": None, "total_ms": round((time.perf_counter() - t0) * 1000)}
+        out = {**p["out"], "answer": None, "follow_ups": []}
+        _cache_put(key, out)
+        return {**out, "total_ms": ms()}
     from precisionrag.llm import complete
     r = complete(p["messages"], max_tokens=700, kind="vision" if p["vision"] else "answer")
     out = _finish(p, r.get("text"))
     out["follow_ups"] = _follow_ups(body, p, out) if body.follow_ups else []
-    return {**out, "error": r.get("error"), "total_ms": round((time.perf_counter() - t0) * 1000)}
+    if not r.get("error"):
+        _cache_put(key, out)
+    return {**out, "error": r.get("error"), "total_ms": ms()}
 
 
 @router.post("/ask/stream", dependencies=[Depends(answer_limit)])
@@ -333,14 +346,25 @@ def ask_stream(body: Question, ws: dict = Depends(workspace)):
 
     def run():
         t0 = time.perf_counter()
+        key = _cache_key(body, ws)
+        if key and (hit := _cache_get(key)):          # asked before, documents unchanged: no search, no model call
+            yield ev("sources", {k: v for k, v in hit.items() if k not in ("answer", "cited", "follow_ups")})
+            if hit.get("answer"):
+                yield ev("token", hit["answer"])
+            yield ev("done", {**hit, "cached": True, "total_ms": round((time.perf_counter() - t0) * 1000)})
+            if body.follow_ups:
+                yield ev("follow_ups", hit.get("follow_ups") or [])
+            return
         try:
             p = _prepare(body, ws)
         except HTTPException as e:
             yield ev("error", {"detail": e.detail}); return
         yield ev("sources", {k: v for k, v in p["out"].items()})
         if p["messages"] is None:
+            _cache_put(key, {**p["out"], "answer": None, "follow_ups": []})
             yield ev("done", {**p["out"], "answer": None, "total_ms": round((time.perf_counter() - t0) * 1000)}); return
         parts: list[str] = []
+        broken = False
         try:
             for piece in stream(p["messages"], max_tokens=700, kind="vision" if p["vision"] else "answer"):
                 parts.append(piece)
@@ -350,13 +374,45 @@ def ask_stream(body: Question, ws: dict = Depends(workspace)):
         except Exception as e:   # the stream broke half-way: keep what was written
             if not parts:
                 yield ev("error", {"detail": f"The answer could not be written ({type(e).__name__})."}); return
+            broken = True
         out = _finish(p, "".join(parts))
         yield ev("done", {**out, "total_ms": round((time.perf_counter() - t0) * 1000)})
+        out["follow_ups"] = _follow_ups(body, p, out) if body.follow_ups else []
         if body.follow_ups:   # after the answer, so it never delays it
-            yield ev("follow_ups", _follow_ups(body, p, out))
+            yield ev("follow_ups", out["follow_ups"])
+        if not broken:
+            _cache_put(key, out)
 
     return StreamingResponse(run(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+# ---- answer cache: the same question in a workspace whose documents have not changed gets the same answer
+def _cache_key(body: Question, ws: dict) -> tuple | None:
+    """Only first questions without a photo are cached (a follow-up depends on the conversation)."""
+    if body.history or body.image or os.getenv("ANSWER_CACHE", "on").lower() in ("off", "0", "false", "no"):
+        return None
+    q = " ".join(re.sub(r"[^\w\s]", " ", body.question.lower()).split())
+    return (ws["id"], STATE["registry"].content_version(ws["id"]), q, body.follow_ups)
+
+
+def _answers():
+    if "answers" not in STATE:
+        from precisionrag.cache import ResultCache
+        STATE["answers"] = ResultCache(int(os.getenv("ANSWER_CACHE_ITEMS", "5000")))
+    return STATE["answers"]
+
+
+def _cache_get(key: tuple) -> dict | None:
+    hit = _answers().get(key)
+    if hit and time.time() - hit[0] < float(os.getenv("ANSWER_CACHE_TTL_HOURS", "24")) * 3600:
+        return hit[1]
+    return None
+
+
+def _cache_put(key: tuple | None, out: dict) -> None:
+    if key:
+        _answers().put(key, (time.time(), out))
 
 
 def _prepare(body: Question, ws: dict) -> dict:
