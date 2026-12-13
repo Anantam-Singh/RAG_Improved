@@ -32,7 +32,20 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS workspaces (
     key_hash TEXT NOT NULL UNIQUE,
     key_hint TEXT NOT NULL,
     created_at TEXT NOT NULL
-);"""
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    key_hint TEXT NOT NULL,
+    role TEXT NOT NULL,
+    origins TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS api_keys_ws ON api_keys(workspace_id);"""
+KEY_ROLES = ("viewer", "editor", "admin")
 
 
 def _now() -> str:
@@ -127,7 +140,68 @@ class Registry:
     def delete(self, wid: str) -> None:
         self.accounts.forget_workspace(wid)
         with _lock, self._conn() as c:
+            c.execute("DELETE FROM api_keys WHERE workspace_id=?", (wid,))
             c.execute("DELETE FROM workspaces WHERE id=?", (wid,))
+
+    # ------------------------------------------------------------------ extra API keys, each with a role
+    @staticmethod
+    def _key_public(row) -> dict:
+        return {"id": row["id"], "name": row["name"], "role": row["role"], "key_hint": row["key_hint"],
+                "origins": [o for o in (row["origins"] or "").split(" ") if o], "created_at": row["created_at"],
+                "last_used_at": row["last_used_at"]}
+
+    def create_key(self, wid: str, name: str, role: str = "viewer", origins: list[str] | None = None) -> tuple[dict, str]:
+        """A named key limited to a role: e.g. a viewer key for a help-desk bot can ask but never change documents.
+        `origins` (https://site.example) limits which websites may use it from a browser (the chat widget)."""
+        name = re.sub(r"\s+", " ", name or "").strip()
+        if not 1 <= len(name) <= 60:
+            raise ValueError("give the key a name of 1 to 60 characters")
+        if role not in KEY_ROLES:
+            raise ValueError(f"role must be one of {', '.join(KEY_ROLES)}")
+        clean = []
+        for o in origins or []:
+            o = o.strip().rstrip("/").lower()
+            if not re.fullmatch(r"https?://[a-z0-9.-]+(:\d{1,5})?", o):
+                raise ValueError(f"{o or 'an empty value'} is not a website origin like https://www.example.com")
+            clean.append(o)
+        if clean and role != "viewer":
+            raise ValueError("a key used on websites is visible to visitors, so it can only be a viewer key")
+        key, kid = _new_key(), "key_" + secrets.token_hex(6)
+        with _lock, self._conn() as c:
+            c.execute("INSERT INTO api_keys (id, workspace_id, name, key_hash, key_hint, role, origins, created_at) "
+                      "VALUES (?,?,?,?,?,?,?,?)", (kid, wid, name, _hash(key), key[:9] + "…" + key[-4:], role,
+                                                   " ".join(clean), _now()))
+            row = c.execute("SELECT * FROM api_keys WHERE id=?", (kid,)).fetchone()
+        return self._key_public(row), key
+
+    def keys(self, wid: str) -> list[dict]:
+        with self._conn() as c:
+            rows = c.execute("SELECT * FROM api_keys WHERE workspace_id=? ORDER BY created_at", (wid,)).fetchall()
+        return [self._key_public(r) for r in rows]
+
+    def revoke_key(self, wid: str, kid: str) -> bool:
+        with _lock, self._conn() as c:
+            return c.execute("DELETE FROM api_keys WHERE id=? AND workspace_id=?", (kid, wid)).rowcount == 1
+
+    def resolve_key(self, key: str | None) -> tuple[dict, str, dict | None] | None:
+        """Any API key → (workspace, role, key info). The workspace's main key is an admin key (key info None)."""
+        if not key or not key.startswith(KEY_PREFIX):
+            return None
+        ws = self.resolve(key)
+        if ws:
+            return ws, "admin", None
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM api_keys WHERE key_hash=?", (_hash(key),)).fetchone()
+        if row is None:
+            return None
+        ws = self.get(row["workspace_id"])
+        if ws is None:
+            return None
+        now = _now()
+        if not row["last_used_at"] or row["last_used_at"][:13] != now[:13]:     # at most one write an hour
+            with self._conn() as c:
+                c.execute("UPDATE api_keys SET last_used_at=? WHERE id=?", (now, row["id"]))
+        return ws, row["role"], self._key_public(row)
 
     def count(self) -> int:
         with self._conn() as c:
