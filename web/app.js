@@ -558,7 +558,7 @@ function paintJobs() {
     const r = j.result || {};
     const st = j.status === "done" ? (r.status === "unchanged" ? "unchanged" : `${r.chunks} part${r.chunks === 1 ? "" : "s"} · ${(r.ms / 1000).toFixed(1)} s`)
       : j.status === "error" ? esc((j.error || "failed").replace(/^\w+Error: /, "")) : j.status === "running" ? "reading…" : "waiting…";
-    return `<div class="job"><div class="row"><span class="nm">${esc(r.title || j.name)}</span><span class="st ${j.status}">${st}</span></div><div class="bar ${j.status}"><i></i></div></div>`;
+    return `<div class="job"><div class="row"><span class="nm">${esc(r.title || j.name)}</span><span class="st is-${j.status}">${st}</span></div><div class="bar is-${j.status}"><i></i></div></div>`;
   }).join("");
 }
 

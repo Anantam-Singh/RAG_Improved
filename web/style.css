@@ -295,10 +295,10 @@ details.more .src { opacity: .78; }
 .job { padding: 10px 12px; border-radius: 14px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; animation: rise .4s var(--ease) both; }
 .job .row { display: flex; gap: 8px; justify-content: space-between; }
 .job .nm { font-weight: 450; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.job .st { color: var(--muted); font-size: 12px; white-space: nowrap; } .job .st.done { color: var(--good); } .job .st.error { color: var(--bad); white-space: normal; }
+.job .st { color: var(--muted); font-size: 12px; white-space: nowrap; } .job .st.is-done { color: var(--good); } .job .st.is-error { color: var(--bad); white-space: normal; }
 .job .bar { height: 3px; border-radius: 99px; background: var(--well); overflow: hidden; margin-top: 8px; }
 .job .bar i { display: block; height: 100%; width: 35%; border-radius: inherit; background: linear-gradient(90deg, var(--sky), var(--lilac), var(--blush)); animation: indet 1.1s var(--ease) infinite; }
-.job .bar.done i { width: 100%; animation: none; background: var(--good); } .job .bar.error i { width: 100%; animation: none; background: var(--bad); }
+.job .bar.is-done i { width: 100%; animation: none; background: var(--good); } .job .bar.is-error i { width: 100%; animation: none; background: var(--bad); }
 @keyframes indet { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 .doc-tools { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin: 26px 0 12px; flex-wrap: wrap; }
 .doc-tools .input { max-width: 300px; border-radius: 99px; padding: 9px 16px; }
