@@ -119,7 +119,8 @@ class Updater:
         payloads = [{"doc_id": doc_id, "passage_id": None, "chunk": i, "n_chunks": len(chunks), "title": title,
                      "filename": filename, "kind": "document", "source": source, "category": "document",
                      "version": version, "updated_at": now, "content_hash": content_hash(c), "doc_hash": doc_hash,
-                     "text": c, **tags_for(dv[i], source, corpus), **(extra or {})} for i, c in enumerate(chunks)]
+                     "text": c, **tags_for(dv[i], source, corpus), **({"ctx": 1} if enc is not chunks else {}),
+                     **(extra or {})} for i, c in enumerate(chunks)]
         self.store.upsert(payloads, dv, sv, wait=True)
         old_n = (old.get("n_chunks") or 1) if old else 0
         if old_n > len(chunks):                                   # the new version is shorter: drop the extra chunks
