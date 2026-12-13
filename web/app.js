@@ -511,10 +511,23 @@ function renderAnswer(text, animate) {
 }
 function saveChat() { localStorage.setItem(`prag-chat-${S.ws.id}`, JSON.stringify(S.chat.slice(-40))); }
 
+// suggested next questions: only under the latest answer, and only questions its documents can answer
+function nextHtml(m, idx) {
+  if (idx !== S.chat.length - 1) return "";
+  if (!m.followUps) return m.waitingNext ? `<div class="next loading" aria-hidden="true"><i></i><i></i><i></i></div>` : `<div class="next"></div>`;
+  return `<div class="next">${m.followUps.map((q) => `<button type="button" class="glass rim" data-next="${esc(q)}">${I.send}<span>${esc(q)}</span></button>`).join("")}</div>`;
+}
+function wireNext() { document.querySelectorAll("[data-next]").forEach((b) => b.onclick = () => ask(b.dataset.next)); }
+
 function messageHtml(m, idx, animate) {
   if (m.role === "q") return `<div class="msg-q">${m.thumb ? `<img src="${m.thumb}" alt="Your photo">` : m.photo ? `<span class="chip">${I.camera} photo attached</span>` : ""}${esc(m.text)}</div>`;
   if (m.pending) return `<div class="msg-a"><div class="who"><span class="logo-mark"></span>${S.chat.at(-2)?.photo ? "Looking at your photo and searching your documents" : "Searching your documents"}</div><div class="thinking"><i></i><i></i><i></i></div></div>`;
   if (m.error) return `<div class="msg-a"><div class="error">${esc(m.error)}</div></div>`;
+  const asked = m.searchedFor ? `<div class="searched">${I.search}<span>Searched for “${esc(m.searchedFor)}”</span></div>` : "";
+  if (m.streaming && (m.found || S.chat[idx - 1]?.photo)) {
+    return `<div class="msg-a" data-i="${idx}"><div class="who"><span class="logo-mark"></span>Writing the answer from ${(m.sources || []).length} passages</div>${asked}
+      <div class="answer">${renderAnswer(m.answer, false)}<span class="caret"></span></div></div>`;
+  }
   const card = (s) => `<div class="src glass rim" data-n="${s.n}" id="s${idx}-${s.n}">
       <div class="top"><span class="n">${s.n}</span>${s.photo ? `<img class="mini" data-photo="${esc(s.document)}" alt="">` : ""}<span class="t">${esc(s.title)}</span><span class="p">${s.photo ? "photo" : s.parts > 1 ? `part ${s.part} of ${s.parts}` : ""}</span></div>
       <div class="body">${s.photo ? `<img class="big" data-photo="${esc(s.document)}" alt="${esc(s.title)}">` : ""}${esc(s.text)}</div></div>`;
@@ -523,7 +536,7 @@ function messageHtml(m, idx, animate) {
   const srcs = used.map(card).join("");
   const more = rest.length ? `<details class="more"><summary>${rest.length} other passage${rest.length === 1 ? "" : "s"} searched</summary><div class="sources">${rest.map(card).join("")}</div></details>` : "";
   const nc = citedIn(m.answer).size || (m.sources || []).length;
-  const head = `<div class="who"><span class="logo-mark"></span>${m.found ? `Answered from ${nc} passage${nc === 1 ? "" : "s"}` : "Searched your documents"}${m.ms ? ` · ${(m.ms / 1000).toFixed(1)} s` : ""}</div>`;
+  const head = `<div class="who"><span class="logo-mark"></span>${m.found ? `Answered from ${nc} passage${nc === 1 ? "" : "s"}` : "Searched your documents"}${m.ms ? ` · ${(m.ms / 1000).toFixed(1)} s` : ""}</div>${asked}`;
   if (!m.found && m.answer) {        // a photo was attached and nothing in the documents matched
     return `<div class="msg-a" data-i="${idx}">${head}<div class="answer">${renderAnswer(m.answer, animate)}</div>
       <p class="hint" style="margin:10px 0 0">Nothing in your documents matched, so this answer is about your photo only.</p>
@@ -531,12 +544,12 @@ function messageHtml(m, idx, animate) {
   }
   if (!m.found) {
     return `<div class="msg-a" data-i="${idx}">${head}<div class="notfound"><div class="ic">${I.search}</div><div><b>Not in your documents</b>
-      <p>Nothing in this workspace answers that closely enough, so no answer was written. Try rephrasing, or <a href="#/library">add a document</a> that covers it.</p></div></div>
-      ${srcs ? `<div class="sources-label">Closest passages</div><div class="sources">${srcs}</div>` : ""}</div>`;
+      <p>${m.declined ? "The closest passages were read, but none of them answers this." : "Nothing in this workspace answers that closely enough, so no answer was written."} Try rephrasing, or <a href="#/library">add a document</a> that covers it.</p></div></div>
+      ${nextHtml(m, idx)}${srcs ? `<div class="sources-label">Closest passages</div><div class="sources">${srcs}</div>` : ""}</div>`;
   }
   const body = m.answer ? `<div class="answer">${renderAnswer(m.answer, animate)}</div>`
     : `<div class="notfound"><div class="ic">${I.search}</div><div><b>Found passages, but no answer was written</b><p>${esc(m.note || "The answer service is not available right now.")} The passages below are what it would have used.</p></div></div>`;
-  return `<div class="msg-a" data-i="${idx}">${head}${body}
+  return `<div class="msg-a" data-i="${idx}">${head}${body}${nextHtml(m, idx)}
     <div class="msg-tools">${m.answer ? `<button class="btn soft sm" data-copy="${idx}" type="button">${I.copy} Copy</button>` : ""}</div>
     <div class="sources-label">Source${used.length === 1 ? "" : "s"}</div><div class="sources">${srcs}</div>${more}</div>`;
 }
@@ -611,9 +624,43 @@ async function paintThread(animateLast) {
     c.classList.remove("flash"); void c.offsetWidth; c.classList.add("flash");
   });
   th.querySelectorAll(".src").forEach((c) => c.onclick = () => c.classList.toggle("open"));
+  wireNext();
   th.querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => copy(cleanAnswer(S.chat[+b.dataset.copy].answer), "Answer copied"));
   const last = th.lastElementChild;
   if (last) last.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "end" });
+}
+
+// the last few finished turns, so follow-ups ("and for managers?") are understood
+function historyFor(slot) {
+  const turns = [];
+  for (let i = 0; i < slot - 1; i++) {
+    const q = S.chat[i], a = S.chat[i + 1];
+    if (q.role === "q" && a?.role === "a" && a.answer) turns.push({ q: q.text, a: cleanAnswer(a.answer).slice(0, 3000) });
+  }
+  return turns.slice(-3);
+}
+
+// POST that reads server-sent events: onEvent(name, data) for each one
+async function postStream(path, body, onEvent) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, body: JSON.stringify(body) });
+  if (!r.ok) {
+    const b = await r.json().catch(() => ({}));
+    if (r.status === 401 && store.session) { signOut(b.detail || "Please sign in again."); throw new Error("signed out"); }
+    throw new Error(typeof b.detail === "string" ? b.detail : r.status === 429 ? "Too many questions at once. Wait a moment and try again." : `Request failed (${r.status})`);
+  }
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let k;
+    while ((k = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, k); buf = buf.slice(k + 2);
+      const name = (block.match(/^event: (.*)$/m) || [])[1], data = (block.match(/^data: (.*)$/m) || [])[1];
+      if (name) onEvent(name, data ? JSON.parse(data) : null);
+    }
+  }
 }
 
 async function ask(q, photo = null) {
@@ -622,16 +669,39 @@ async function ask(q, photo = null) {
   S.chat.push({ role: "q", text: q, thumb: photo?.thumb || null, photo: !!photo }, { role: "a", pending: true });
   await paintThread(false);
   const t0 = performance.now(), slot = S.chat.length - 1;
+  let text = "", painted = 0, raf = 0;
+  const paintText = () => {
+    raf = 0;
+    const box = document.querySelector(`.msg-a[data-i="${slot}"] .answer`);
+    if (box && painted !== text.length) { painted = text.length; box.innerHTML = renderAnswer(text, false) + '<span class="caret"></span>'; }
+  };
   try {
-    const r = await post("/v1/ask", { question: q, ...(photo ? { image: photo.send } : {}) });
-    S.chat[slot] = { role: "a", found: r.found, answer: r.answer, sources: r.sources, ms: performance.now() - t0,
-      note: r.error ? "The answer service is not configured or unavailable." : "" };
+    await postStream("/v1/ask/stream", { question: q, history: historyFor(slot), ...(photo ? { image: photo.send } : {}) }, (name, d) => {
+      if (name === "sources") {
+        S.chat[slot] = { role: "a", streaming: true, found: d.found, sources: d.sources, searchedFor: d.searched_for, answer: "" };
+        paintThread(false);
+      } else if (name === "token") {
+        text += d; if (!raf) raf = requestAnimationFrame(paintText);
+      } else if (name === "done") {
+        S.chat[slot] = { role: "a", found: d.found, answer: d.answer, sources: d.sources, searchedFor: d.searched_for, declined: d.declined, ms: performance.now() - t0, waitingNext: !!(d.found || d.declined) };
+        cancelAnimationFrame(raf); raf = 0; paintThread(false);          // the finished answer now; suggestions follow
+      } else if (name === "follow_ups") {
+        S.chat[slot] = { ...S.chat[slot], followUps: d, waitingNext: false };
+        if (d?.length) { saveChat(); const box = document.querySelector(`.msg-a[data-i="${slot}"] .next`); if (box) { box.outerHTML = nextHtml(S.chat[slot], slot); wireNext(); } }
+      } else if (name === "error") {
+        const cur = S.chat[slot];
+        S.chat[slot] = !cur.sources ? { role: "a", error: d.detail }                       // the search itself failed
+          : { ...cur, streaming: false, answer: text || null, note: d.detail, ms: performance.now() - t0 };   // keep the sources
+      }
+    });
+    if (S.chat[slot].streaming || S.chat[slot].pending) S.chat[slot] = { role: "a", error: "The connection closed before the answer was finished. Try again." };
   } catch (e) {
     if (e.message === "signed out") return;
     S.chat[slot] = { role: "a", error: e.message };
-  } finally { S.busy = false; }
+  } finally { S.busy = false; cancelAnimationFrame(raf); }
+  if (S.chat[slot]) delete S.chat[slot].waitingNext;
   saveChat();
-  await paintThread(true);
+  await paintThread(false);
   const ta = document.getElementById("cq"); if (ta) { ta.focus(); document.getElementById("cs").disabled = !ta.value.trim(); }
 }
 
