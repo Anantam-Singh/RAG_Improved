@@ -7,6 +7,7 @@ public (no loopback, private, link-local, multicast or reserved ranges). Size an
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import socket
 from html import unescape
@@ -52,13 +53,18 @@ def check_url(url: str) -> str:
 def fetch(url: str) -> tuple[str, bytes, str]:
     """Returns (final_url, body, extension for extract_text). Raises FetchError with a message for the user."""
     url = check_url(url)
-    headers = {"User-Agent": "PrecisionRAG-importer/1.0", "Accept": "text/html,text/plain,application/pdf;q=0.9,*/*;q=0.1"}
+    # Some sites (e.g. Wikipedia) want automated clients to name a contact: set IMPORT_USER_AGENT to do that.
+    headers = {"User-Agent": os.getenv("IMPORT_USER_AGENT") or "PrecisionRAG-importer/1.0",
+               "Accept": "text/html,text/plain,application/pdf;q=0.9,*/*;q=0.1"}
     with httpx.Client(timeout=TIMEOUT, follow_redirects=False, headers=headers) as client:
         for _ in range(MAX_REDIRECTS + 1):
             with client.stream("GET", url) as r:
                 if r.is_redirect:
                     url = check_url(urljoin(url, r.headers.get("location", "")))
                     continue
+                if r.status_code in (401, 403, 429):
+                    raise FetchError(f"the site refused automated access (HTTP {r.status_code}). Save the page as a PDF "
+                                     "or HTML file and upload it instead.")
                 if r.status_code >= 400:
                     raise FetchError(f"the page returned HTTP {r.status_code}")
                 ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
