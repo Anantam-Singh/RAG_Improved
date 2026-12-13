@@ -263,7 +263,8 @@ def get_document(doc_id: str):
     return {"doc_id": doc_id, "title": head.get("title") or doc_id, "filename": head.get("filename"),
             "version": head.get("version"), "updated_at": head.get("updated_at"), "topic": head.get("topic"),
             "chunks": [{"chunk": c.get("chunk"), "text": c.get("text"), "topic": c.get("topic")} for c in chunks],
-            "history": changelog.history(retriever().store.collection, doc_id)}
+            "history": [{k: v for k, v in h.items() if k != "text"}            # versions without their full text
+                        for h in changelog.history(retriever().store.collection, doc_id)]}
 
 
 @app.delete("/documents/{doc_id}", dependencies=[Depends(require_write_key)])
