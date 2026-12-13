@@ -16,25 +16,44 @@ was kept.
 
 ## What a company gets
 
-- **Its own workspace.** Create one from the start page with just a name; you get a key (`prag_…`) that opens it in
-  any browser and works with the API. The server stores only a SHA-256 fingerprint of the key. A new key can be issued
-  at any time, and the old one stops working at once.
+- **Accounts and teams.** People sign up with an email and a password and create a workspace for their company, or
+  join one through an invitation link. Each member has a role: *viewer* (reads and asks), *editor* (also adds and
+  deletes documents) or *admin* (also manages members, invitations and the workspace). One person can belong to
+  several workspaces and switch between them. Passwords are hashed with scrypt; sign-in tokens and invitation links
+  are stored only as SHA-256 fingerprints.
 - **Isolation.** All workspaces share one Qdrant collection, and every point carries a `workspace` field indexed as a
   Qdrant *tenant* key. Every search, listing, update and delete is filtered by the caller's workspace on the server,
   so one company can never see, find or change another's documents (tested in `tests/test_workspaces.py`).
-- **Three ways to add data.** Upload PDF, DOCX, TXT, Markdown or HTML files (drag and drop, several at once); paste
-  text; or import a public web page, text file or PDF by its address. Each document is split into overlapping parts of
-  about 180 words and indexed in the background. Adding a document with the same name (or the same address) again
-  replaces the old version, so outdated text is never quoted.
-- **Ask.** A chat with cited answers. Click a citation to open the exact passage. Only the passages the answer cites
-  are listed; the others searched are one click away. If nothing is relevant enough, the answer is "not in your
-  documents" and the language model is not called at all.
-- **Library and Settings.** Browse every document and the parts that were indexed, see its version history, delete
-  it; rename the workspace, rotate its key, copy ready-made API calls, or delete the whole workspace.
+- **Many kinds of data.** Upload PDF, Word, PowerPoint, Excel, CSV, TXT, Markdown or HTML files; paste text; or
+  import a public web page or PDF by its address. Tables in Word and PowerPoint files and every spreadsheet row keep
+  their column names ("Plan: Pro; Price: 49"), so a part of a table still says what each number means. Scanned PDFs
+  are read page by page by a vision model.
+- **Photos.** Upload photos (receipts, whiteboards, damaged parcels, labels). A vision model describes each one and
+  writes down any text in it, and that description is indexed. When a photo is a source, the model sees the photo
+  itself while answering. You can also attach a photo to a question ("is this damage covered by our warranty?").
+- **Ask, in a conversation.** Answers stream in as they are written and cite their passages; click a citation to open
+  it. Follow-up questions ("and for managers?") are rewritten with the conversation before searching, and each answer
+  ends with up to three suggested next questions the documents can answer. If nothing is relevant enough, the answer
+  is "not in your documents", and the language model is not asked to make one up.
+- **Insights for admins.** How many questions were asked, how often the documents had the answer, the questions they
+  could not answer (most asked first, with a button to add an answer), and the answers people marked as not helpful.
+- **Library and Settings.** Browse every document and its indexed parts, see its version history, delete it; manage
+  members and invitation links; issue an API key for other tools; delete the workspace.
 
 The web app is light and airy, with glass panels, light that follows the cursor and an iridescent lens on the start
 page; there is a dark theme too. It is plain HTML, CSS and JS with no build step, works on phones, and respects
 reduced-motion settings. The benchmark results live in this README and `results/`, not in the product UI.
+
+### How answers are made better
+
+| Step | What it does |
+|---|---|
+| Contextual parts | each part is indexed together with its document's title, and the re-ranker sees the title too, so a part that never names its subject is still found by it |
+| Follow-up rewriting | short or referring questions are rewritten into a standalone search using the last turns |
+| Neighbouring parts | the model reads each matching part together with the parts just before and after it, so an answer that runs across a part boundary is not cut off |
+| Citation check | citations that point at no source are removed; the model's own "not in the passages" reply counts as not found |
+| Answer cache | the same first question in a workspace whose documents have not changed is answered instantly; any document change clears it |
+| Feedback loop | thumbs up/down and "not answered" questions show admins which documents to add |
 
 ## Results
 
@@ -73,7 +92,7 @@ label metrics above.
 ```bash
 cp .env.example .env        # set PRECISIONRAG_API_KEY, and GROQ_API_KEY for AI answers
 docker compose up -d --build
-# open http://localhost:8765, click "Create workspace", then add documents in the Library
+# open http://localhost:8765, click "Get started", create your account and workspace, then add documents
 ```
 
 This starts Qdrant and the app. Models (about 300 MB) are downloaded on the first start and cached in a volume. A fresh
@@ -98,51 +117,64 @@ To rebuild the MS MARCO benchmark indexes: `python -m scripts.make_eval_sets`, t
 
 ### Running it for other people
 
-Every setting is optional and read from the environment (see `.env.example`):
+Every setting is optional and read from the environment (see `.env.example` for the full list):
 
 | Variable | Effect |
 |---|---|
-| `SIGNUP` | who can create workspaces: `open` (default), `token` (needs `SIGNUP_TOKEN` in the `X-Signup-Token` header, the start page asks for it), or `closed` |
-| `SIGNUP_RATE_PER_HOUR` | new workspaces per client IP per hour (default 5) |
+| `SIGNUP` | who can create workspaces: `open` (default), `token` (needs `SIGNUP_TOKEN`, the sign-up page asks for it), or `closed` (people join only by invitation) |
+| `SIGNUP_RATE_PER_HOUR`, `LOGIN_RATE_PER_MIN` | new workspaces per client IP per hour (5), sign-in attempts per minute (10) |
 | `ANSWER_RATE_PER_MIN`, `UPLOAD_RATE_PER_MIN` | per-client limits (defaults 30 and 20); over the limit returns 429 with `Retry-After` |
 | `MAX_UPLOAD_MB` | largest accepted file (default 25) |
-| `WORKSPACES_DB`, `WORKSPACE_COLLECTION` | where workspaces and keys are stored (SQLite, default `data/workspaces.sqlite`), and the Qdrant collection for their documents |
+| `IMAGE_DESCRIPTIONS` | `off` keeps photos and scanned PDFs away from the vision model |
+| `ANSWER_CACHE`, `QUESTION_LOG`, `QUESTION_LOG_DAYS` | answer cache on/off; keep questions for insights (default 90 days) or not at all |
+| `WEB_CONCURRENCY`, `RATE_LIMIT_DB`, `TRUST_PROXY` | API worker processes; share rate limits between them; use the real client address behind a proxy |
+| `WORKSPACES_DB`, `WORKSPACE_COLLECTION`, `FILES_DIR` | where accounts, workspaces, jobs and questions (SQLite), documents (Qdrant) and photos are stored |
 | `IMPORT_USER_AGENT` | how the web-page importer identifies itself; some sites (Wikipedia) want contact details here |
 | `CORS_ORIGINS` | allow other websites to call the API from a browser |
 | `QDRANT_URL`, `DEVICE` | where Qdrant runs, CPU or GPU |
-| `PRECISIONRAG_API_KEY`, `PRECISIONRAG_READ_KEY` | protect the MS MARCO benchmark endpoints |
 
 The web-page importer only fetches public addresses: http(s) on ports 80/443, every resolved IP must be public, each
 redirect is checked again, and pages are capped at 8 MB. So a workspace cannot use the server to reach internal
 systems such as Qdrant or a cloud metadata service.
 
 Put a TLS reverse proxy (Caddy, nginx, a cloud load balancer) in front of port 8765 when it is exposed to the internet.
-Documents live in Qdrant; workspaces, key fingerprints and the change log live in `data/` (a Docker volume). Rate
-limits are per process, so use a shared store if you run several app replicas.
+
+**Scaling on one machine.** Run several API processes (`WEB_CONCURRENCY=4`, about 1 GB of RAM each). They share
+everything that matters: SQLite runs in WAL mode with busy timeouts, upload job status is stored in the database (any
+process can report on any job, and a job a stopped process left unfinished is reported as interrupted), rate limits
+are shared through `RATE_LIMIT_DB`, and several processes starting at once never recreate the Qdrant collection.
+Each process keeps its own answer cache. Beyond one machine, run Qdrant as a cluster and move the SQLite data to a
+server database.
 
 ## API
 
-Create a workspace, then send its key in the `X-API-Key` header:
+People use the web app; other tools use the API with a workspace key in the `X-API-Key` header (an admin creates it
+in Settings). Signed-in web sessions send `Authorization: Bearer <token>` and `X-Workspace: <id>` instead.
 
 ```bash
-curl -X POST http://127.0.0.1:8765/v1/workspaces -H "Content-Type: application/json" -d '{"name": "Northwind Travel"}'
-# → {"workspace": {...}, "api_key": "prag_..."}   (shown once)
-curl -X POST http://127.0.0.1:8765/v1/documents -H "X-API-Key: $KEY" -F "files=@handbook.pdf"
+curl -X POST http://127.0.0.1:8765/v1/documents -H "X-API-Key: $KEY" -F "files=@handbook.pdf" -F "files=@prices.xlsx"
 curl -X POST http://127.0.0.1:8765/v1/ask -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
      -d '{"question": "How long do refunds take?"}'
-# → {"found": true, "answer": "Refunds are processed within 5 business days [1].", "sources": [...]}
+# → {"found": true, "answer": "Refunds are processed within 5 business days [1].", "sources": [...],
+#    "follow_ups": ["What is the return window?", ...], "id": "q_..."}
+curl -N -X POST http://127.0.0.1:8765/v1/ask/stream -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+     -d '{"question": "and for express orders?", "history": [{"q": "How long do refunds take?", "a": "5 business days [1]."}]}'
+# → event: sources … event: token … event: done … event: follow_ups
 ```
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/workspaces` | create a workspace; returns its key once |
-| `GET` / `PATCH` / `DELETE /v1/workspace` | details and counts, rename, delete with all its documents |
-| `POST /v1/workspace/key` | issue a new key; the old one stops working |
-| `POST /v1/documents` (multipart `files`) | upload files; one background job per file |
-| `POST /v1/documents/text`, `POST /v1/documents/url` | add pasted text, import a public web page or PDF |
+| `POST /v1/auth/signup`, `/v1/auth/login`, `/v1/auth/logout` | accounts: sign up (with a new workspace, an invitation, or an existing key), sign in, sign out |
+| `GET` / `PATCH` / `DELETE /v1/me` | your profile and workspaces, change name or password, delete your account |
+| `GET /v1/workspace/members`, `PATCH` / `DELETE /v1/workspace/members/{id}` | members and roles |
+| `GET` / `POST` / `DELETE /v1/workspace/invites`, `GET /v1/invites/{token}`, `POST /v1/invites/{token}/accept` | invitation links |
+| `POST /v1/workspaces`, `GET` / `PATCH` / `DELETE /v1/workspace`, `POST /v1/workspace/key` | create, view, rename, delete a workspace; issue its API key |
+| `POST /v1/documents` (multipart `files`), `/v1/documents/text`, `/v1/documents/url` | add files and photos, pasted text, a public web page or PDF; one background job each |
 | `GET /v1/jobs/{id}` | progress: queued, running, done (with part count) or error |
-| `GET /v1/documents`, `GET` / `DELETE /v1/documents/{id}` | the library, one document with its parts and history, delete |
-| `POST /v1/ask` | cited answer from the workspace, or `found: false` without calling the LLM |
+| `GET /v1/documents`, `GET` / `DELETE /v1/documents/{id}`, `GET /v1/documents/{id}/image` | the library, one document with its parts and history, a stored photo, delete |
+| `POST /v1/ask`, `POST /v1/ask/stream` | cited answer (optionally with `history` and an attached `image`), as JSON or server-sent events |
+| `POST /v1/answers/{id}/feedback` | mark an answer helpful or not, with an optional comment |
+| `GET /v1/insights?days=30` | admins: questions, answer rate, unanswered questions, unhelpful answers |
 | `GET /v1/search?q=…` | the ranked passages only |
 | `GET /health`, `GET /config` | status, and what the web app needs |
 
@@ -152,16 +184,19 @@ scripts when those indexes are built. Interactive docs are at `/docs`.
 ## Architecture
 
 ```
-UPLOAD   file → text (pypdf / python-docx / HTML parser) → sentence-aware chunks (~180 words, 40-word overlap)
+UPLOAD   file → text (pypdf, python-docx, python-pptx, openpyxl, HTML parser; scans and photos → vision model)
+         → sentence-aware chunks (~180 words, 40-word overlap), each encoded with its document title
          → bge-small-en-v1.5 (dense, 384-d) + BM25 (sparse) → Qdrant point per chunk, ID = UUID5(doc_id#chunk)
          → payload: workspace (tenant index), title, part, topic → change log
-         → a new version overwrites its chunks and deletes leftover ones
+         → a new version overwrites its chunks and deletes leftover ones; cached answers for the workspace expire
 
-QUERY    question → dense + BM25 encodings → ONE Qdrant call: dense top-50 ∥ BM25 top-50, both pre-filtered to the
-         caller's workspace
-         → weighted reciprocal rank fusion → cross-encoder re-ranks the top 10 (CPU) / 30 (GPU)
+QUERY    question (+ last turns → standalone question; + attached photo → its description)
+         → answer cache hit? → done
+         → dense + BM25 encodings → ONE Qdrant call: dense top-50 ∥ BM25 top-50, both pre-filtered to the workspace
+         → weighted reciprocal rank fusion → cross-encoder (title + part) re-ranks the top 10 (CPU) / 30 (GPU)
          → best score below threshold? → "not found", the LLM is not called
-         → otherwise top 5 → LLM answer that may only use those passages, citing them as [n]
+         → otherwise top 5, each with its neighbouring parts (and photos) → LLM answer streamed back, citing [n]
+         → citations checked → up to 3 suggested follow-up questions → question logged for insights
 ```
 
 ## Reproduce every number
@@ -186,12 +221,17 @@ Every result file is stamped with the time, git commit, config fingerprint, prof
 ```
 precisionrag/   config · data · documents (parse + chunk) · encoders · store (Qdrant) · fusion · rerank
                 retriever (all modes, timed, "not found" check) · updates (versions, multi-chunk documents)
-                changelog · tags · cache · metrics · answer (Groq, key rotation) · dashboard
-                workspaces (registry, hashed keys, per-workspace documents) · fetch (safe web-page import)
-api/            main (start-up, benchmark endpoints) · v1 (the workspace API) · security (signup, rate limits) · jobs
-web/            index.html · style.css · app.js (start page, sign-up, Ask, Library, Settings)
+                changelog · tags · cache · metrics · dashboard · db (SQLite, WAL)
+                llm (Groq: text, photos, streaming, key rotation) · answer (grounded answers, follow-ups)
+                images (photos, scanned PDFs) · insights (question log, feedback)
+                accounts (people, sessions, roles, invitations) · workspaces (registry, keys, documents)
+                fetch (safe web-page import)
+api/            main (start-up, benchmark endpoints) · v1 (the workspace API) · people (accounts and teams)
+                security (signup, shared rate limits) · jobs (background uploads, status in SQLite)
+web/            index.html · style.css · app.js (start page, accounts, Ask, Library, Insights, Settings, Account)
 scripts/        index building, every evaluation and experiment above
-tests/          offline tests: workspaces and isolation, URL safety, API, rate limits, chunking, fusion, metrics
+tests/          offline tests: accounts, workspaces and isolation, photos, file formats, conversation and streaming,
+                insights, scaling, URL safety, API, rate limits, chunking, fusion, metrics
 eval/           frozen question sets (tuning, test, RAGAS, latency, unanswerable)
 results/        every measurement (CSV / JSON, stamped)
 ```
