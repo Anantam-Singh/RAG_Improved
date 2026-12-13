@@ -118,7 +118,7 @@ async def upload(files: list[UploadFile] = File(...), title: str | None = Form(N
         def work(data=data, name=name, slug=slug, doc_title=doc_title, wid=ws["id"]):
             return STATE["docs"].add(wid, slug, extract_text(name, data), doc_title, filename=name)
 
-        jobs.append(_submit(ws, "file", {"name": name, "id": slug, "bytes": len(data)}, work))
+        jobs.append(_submit(ws, "file", {"name": name, "doc": slug, "bytes": len(data)}, work))
     return {"jobs": jobs}
 
 
@@ -127,7 +127,7 @@ def add_text(body: TextDoc, ws: dict = Depends(workspace)):
     """Paste text (a policy, an FAQ, meeting notes…) as a document."""
     slug, title = slugify(body.id or body.title), body.title.strip()
     work = lambda: STATE["docs"].add(ws["id"], slug, body.text, title, source="text")   # noqa: E731
-    return {"jobs": [_submit(ws, "text", {"name": title, "id": slug, "bytes": len(body.text)}, work)]}
+    return {"jobs": [_submit(ws, "text", {"name": title, "doc": slug, "bytes": len(body.text)}, work)]}
 
 
 @router.post("/documents/url", status_code=202, dependencies=[Depends(upload_limit)])
@@ -146,7 +146,7 @@ def add_url(body: UrlDoc, ws: dict = Depends(workspace)):
         title = body.title or (page_title(data, host) if ext == ".html" else Path(urlsplit(final).path).name or host)
         return STATE["docs"].add(wid, slug, extract_text("page" + ext, data), title, source=host, url=final)
 
-    return {"jobs": [_submit(ws, "url", {"name": body.url, "id": slug}, work)]}
+    return {"jobs": [_submit(ws, "url", {"name": body.url, "doc": slug}, work)]}
 
 
 @router.get("/documents")
