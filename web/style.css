@@ -361,6 +361,36 @@ img[data-photo] { opacity: 0; transition: opacity .4s var(--ease); } img[data-ph
 .next.loading i:nth-child(2) { width: 160px; animation-delay: .15s; } .next.loading i:nth-child(3) { width: 100px; animation-delay: .3s; }
 @keyframes pulse { 50% { opacity: .45; } }
 
+/* feedback */
+.msg-tools { align-items: center; }
+.rate { display: inline-flex; gap: 2px; margin-left: 4px; }
+.rate .icon-btn { width: 32px; height: 32px; color: var(--muted); }
+.rate .icon-btn:hover { color: var(--ink); }
+.rated { font-size: 12.5px; color: var(--muted); margin-left: 8px; }
+.why { display: flex; gap: 8px; flex: 1; min-width: 240px; margin-left: 4px; }
+.why .input { padding: 7px 12px; font-size: 13.5px; }
+
+/* insights */
+.seg { display: inline-flex; padding: 4px; border-radius: 999px; background: var(--well); gap: 2px; align-self: flex-end; }
+.seg button { border: 0; background: none; padding: 6px 14px; border-radius: 999px; cursor: pointer; font-size: 13px; color: var(--muted); }
+.seg button.on { background: var(--surface-2); color: var(--ink); box-shadow: var(--shadow-1, 0 1px 3px rgba(0,0,0,.08)); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 18px; }
+.stat { border-radius: 20px; padding: 18px 20px; display: flex; flex-direction: column; gap: 4px; }
+.stat b { font-size: 30px; font-weight: 450; letter-spacing: -.02em; line-height: 1.1; }
+.stat span { font-size: 13.5px; }
+.stat small { font-size: 12px; color: var(--muted); }
+.bars { display: flex; align-items: flex-end; gap: 3px; height: 120px; margin-top: 16px; }
+.bars span { flex: 1; height: max(var(--h), 2px); border-radius: 4px 4px 1px 1px; background: var(--accent); opacity: .85; transition: opacity .15s; }
+.bars span:hover { opacity: 1; }
+.bars-axis { display: flex; justify-content: space-between; font: 11.5px var(--mono); color: var(--muted); margin-top: 6px; }
+.set-grid.two { grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); margin-top: 18px; }
+.qlist { display: flex; flex-direction: column; gap: 6px; }
+.qrow { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--well); }
+.qrow.col { flex-direction: column; align-items: flex-start; gap: 4px; }
+.qrow .q { flex: 1; min-width: 0; font-size: 14px; }
+.qrow small { font-size: 11.5px; color: var(--muted); }
+.why-said { font-size: 13px; color: var(--muted); font-style: italic; }
+
 /* accounts */
 .pw { position: relative; display: block; }
 .pw .input { padding-right: 70px; }

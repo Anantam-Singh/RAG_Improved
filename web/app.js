@@ -18,6 +18,9 @@ const can = (role) => (RANKS[S.ws?.role] ?? -1) >= RANKS[role];
 const I = {
   ask: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>',
   lib: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg>',
+  chart: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+  up: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v11H4V10zM7 10l4-8a3 3 0 0 1 3 3v4h5.5a2 2 0 0 1 2 2.3l-1.4 8A2 2 0 0 1 18.1 21H7"/></svg>',
+  down: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V3h3v11zM17 14l-4 8a3 3 0 0 1-3-3v-4H4.5a2 2 0 0 1-2-2.3l1.4-8A2 2 0 0 1 5.9 3H17"/></svg>',
   cog: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   send: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
   up: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>',
@@ -140,7 +143,7 @@ function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.
 const toggleTheme = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 
 /* ------------------------------------------------------------------ router */
-const APP_PAGES = ["ask", "library", "settings", "account", "new"];
+const APP_PAGES = ["ask", "library", "insights", "settings", "account", "new"];
 const routes = { "": landing, signup: () => signupPage(), login: loginPage, start: () => signupPage(), signin: loginPage, join: joinPage };
 APP_PAGES.forEach((p) => { routes[p] = () => app(p); });
 function go(path) { location.hash = "#/" + path; }
@@ -415,7 +418,7 @@ async function app(page) {
           : `<button class="ws-switch" id="wsw" type="button"><span><b>Your workspaces</b><span>${S.me.workspaces.length}</span></span>${I.chev}</button>`}
         <div class="ws-menu glass" id="wsm" hidden>${S.me.workspaces.map((w) => `<button type="button" data-ws="${esc(w.id)}" class="${w.id === ws?.id ? "on" : ""}"><b>${esc(w.name)}</b><span>${esc(w.role)}</span></button>`).join("")}
           <a href="#/new" class="new">${I.plus} New workspace</a></div></div>
-      ${ws ? nav("ask", "Ask", I.ask) + nav("library", "Library", I.lib, ws.documents ?? "") + nav("settings", "Settings", I.cog) : ""}
+      ${ws ? nav("ask", "Ask", I.ask) + nav("library", "Library", I.lib, ws.documents ?? "") + (ws.role === "admin" ? nav("insights", "Insights", I.chart) : "") + nav("settings", "Settings", I.cog) : ""}
       <div class="side-foot"><a class="who" href="#/account" title="Your account">${I.user}<span><b>${esc(u.name)}</b><span>${esc(u.email)}</span></span></a>
         <button class="icon-btn" id="theme" title="Light / dark" aria-label="Switch light or dark">${I.moon}</button>
         <button class="icon-btn" id="out" title="Sign out" aria-label="Sign out">${I.out}</button></div>
@@ -434,9 +437,9 @@ async function app(page) {
     location.hash === `#/${next}` ? app(next) : go(next);
   });
   const el = document.getElementById("page");
-  const titles = { ask: "Ask", library: "Library", settings: "Settings", account: "Your account", new: "New workspace" };
+  const titles = { ask: "Ask", library: "Library", insights: "Insights", settings: "Settings", account: "Your account", new: "New workspace" };
   document.title = `${titles[page]}${ws ? ` · ${ws.name}` : ""}`;
-  await ({ ask: askPage, library: libraryPage, settings: settingsPage, account: accountPage, new: newWorkspacePage })[page](el);
+  await ({ ask: askPage, library: libraryPage, insights: insightsPage, settings: settingsPage, account: accountPage, new: newWorkspacePage })[page](el);
 }
 async function refreshWs() {
   try { S.ws = await api("/v1/workspace"); const c = document.querySelector('a.nav[href="#/library"] .count'); if (c) c.textContent = S.ws.documents; } catch { /* signed out */ }
@@ -519,6 +522,29 @@ function nextHtml(m, idx) {
 }
 function wireNext() { document.querySelectorAll("[data-next]").forEach((b) => b.onclick = () => ask(b.dataset.next)); }
 
+function rateHtml(m, idx) {
+  if (!m.id || !m.answer) return "";
+  if (m.rated) return `<span class="rated">${m.rated === "up" ? "Thanks for the feedback" : "Thanks. Admins will see this answer was not helpful."}</span>`;
+  return `<span class="rate"><button class="icon-btn" type="button" data-rate="up" data-i="${idx}" title="Helpful" aria-label="Helpful">${I.up}</button>
+    <button class="icon-btn" type="button" data-rate="down" data-i="${idx}" title="Not helpful" aria-label="Not helpful">${I.down}</button></span>`;
+}
+async function rate(idx, up, comment) {
+  const m = S.chat[idx];
+  try { await post(`/v1/answers/${m.id}/feedback`, { helpful: up, ...(comment ? { comment } : {}) }); m.rated = up ? "up" : "down"; saveChat(); paintThread(false); }
+  catch (e) { toast(e.message, "bad"); }
+}
+function wireRate(th) {
+  th.querySelectorAll("[data-rate]").forEach((b) => b.onclick = () => {
+    const i = +b.dataset.i;
+    if (b.dataset.rate === "up") return rate(i, true);
+    const tools = b.closest(".msg-tools");
+    tools.querySelector(".rate").outerHTML = `<form class="why" data-i="${i}"><input class="input" name="c" maxlength="1000" placeholder="What was wrong or missing? (optional)" aria-label="What was wrong">
+      <button class="btn sm" type="submit">Send</button></form>`;
+    const f = tools.querySelector(".why"); f.elements.c.focus();
+    f.onsubmit = (e) => { e.preventDefault(); rate(i, false, f.elements.c.value.trim()); };
+  });
+}
+
 function messageHtml(m, idx, animate) {
   if (m.role === "q") return `<div class="msg-q">${m.thumb ? `<img src="${m.thumb}" alt="Your photo">` : m.photo ? `<span class="chip">${I.camera} photo attached</span>` : ""}${esc(m.text)}</div>`;
   if (m.pending) return `<div class="msg-a"><div class="who"><span class="logo-mark"></span>${S.chat.at(-2)?.photo ? "Looking at your photo and searching your documents" : "Searching your documents"}</div><div class="thinking"><i></i><i></i><i></i></div></div>`;
@@ -550,7 +576,7 @@ function messageHtml(m, idx, animate) {
   const body = m.answer ? `<div class="answer">${renderAnswer(m.answer, animate)}</div>`
     : `<div class="notfound"><div class="ic">${I.search}</div><div><b>Found passages, but no answer was written</b><p>${esc(m.note || "The answer service is not available right now.")} The passages below are what it would have used.</p></div></div>`;
   return `<div class="msg-a" data-i="${idx}">${head}${body}${nextHtml(m, idx)}
-    <div class="msg-tools">${m.answer ? `<button class="btn soft sm" data-copy="${idx}" type="button">${I.copy} Copy</button>` : ""}</div>
+    <div class="msg-tools">${m.answer ? `<button class="btn soft sm" data-copy="${idx}" type="button">${I.copy} Copy</button>` : ""}${rateHtml(m, idx)}</div>
     <div class="sources-label">Source${used.length === 1 ? "" : "s"}</div><div class="sources">${srcs}</div>${more}</div>`;
 }
 
@@ -624,7 +650,7 @@ async function paintThread(animateLast) {
     c.classList.remove("flash"); void c.offsetWidth; c.classList.add("flash");
   });
   th.querySelectorAll(".src").forEach((c) => c.onclick = () => c.classList.toggle("open"));
-  wireNext();
+  wireNext(); wireRate(th);
   th.querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => copy(cleanAnswer(S.chat[+b.dataset.copy].answer), "Answer copied"));
   const last = th.lastElementChild;
   if (last) last.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "end" });
@@ -683,7 +709,7 @@ async function ask(q, photo = null) {
       } else if (name === "token") {
         text += d; if (!raf) raf = requestAnimationFrame(paintText);
       } else if (name === "done") {
-        S.chat[slot] = { role: "a", found: d.found, answer: d.answer, sources: d.sources, searchedFor: d.searched_for, declined: d.declined, ms: performance.now() - t0, waitingNext: !!(d.found || d.declined) };
+        S.chat[slot] = { role: "a", id: d.id, found: d.found, answer: d.answer, sources: d.sources, searchedFor: d.searched_for, declined: d.declined, ms: performance.now() - t0, waitingNext: !!(d.found || d.declined) };
         cancelAnimationFrame(raf); raf = 0; paintThread(false);          // the finished answer now; suggestions follow
       } else if (name === "follow_ups") {
         S.chat[slot] = { ...S.chat[slot], followUps: d, waitingNext: false };
@@ -759,6 +785,7 @@ async function libraryPage(el) {
         <label class="field">Text<textarea class="textarea" name="text" required placeholder="Paste a policy, an FAQ, meeting notes…"></textarea></label>
         <div><button class="btn" type="submit">Add text</button></div></form>`;
       const f = document.getElementById("tf");
+      if (S.prefill) { f.elements.title.value = S.prefill.title; f.elements.text.focus(); S.prefill = null; }
       f.onsubmit = async (e) => {
         e.preventDefault();
         try { track((await post("/v1/documents/text", { title: f.title.value.trim(), text: f.text.value })).jobs); f.reset(); }
@@ -877,6 +904,42 @@ async function openDoc(id) {
       catch (err) { toast(err.message, "bad"); e.target.disabled = false; }
     };
   } catch (e) { panel.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+}
+
+/* ================================================================== INSIGHTS */
+async function insightsPage(el, days = 30) {
+  let d;
+  try { d = await api(`/v1/insights?days=${days}`); }
+  catch (e) { el.innerHTML = `<div class="page-head"><div><h1>Insights</h1><p>${esc(e.message)}</p></div></div>`; return; }
+  const pct = (x) => (x == null ? "–" : `${Math.round(x * 100)}%`);
+  const rated = d.helpful + d.not_helpful;
+  const max = Math.max(1, ...d.daily.map((x) => x.questions));
+  const stat = (v, label, sub = "") => `<div class="stat glass rim"><b>${v}</b><span>${label}</span>${sub ? `<small>${sub}</small>` : ""}</div>`;
+  el.innerHTML = `<div class="page-head"><div><span class="eyebrow">Insights · last ${days} days</span><h1>What people ask</h1>
+      <p>Questions asked in ${esc(S.ws.name)}, how often its documents had the answer, and what to add next.</p></div>
+      <div class="seg" id="days">${[7, 30, 90].map((n) => `<button type="button" data-d="${n}" class="${n === days ? "on" : ""}">${n} days</button>`).join("")}</div></div>
+    <div class="stats">${stat(d.questions, "questions asked", d.people ? `by ${d.people} ${d.people === 1 ? "person" : "people"}` : "")}
+      ${stat(pct(d.answer_rate), "answered from your documents", d.questions ? `${d.answered} of ${d.questions}` : "")}
+      ${stat(rated ? pct(d.helpful / rated) : "–", "rated helpful", rated ? `${rated} rating${rated === 1 ? "" : "s"}` : "no ratings yet")}
+      ${stat(d.median_ms == null ? "–" : `${(d.median_ms / 1000).toFixed(1)} s`, "typical answer time", d.from_cache ? `${d.from_cache} answered instantly from cache` : "")}</div>
+    <section class="panel glass rim"><h2>Questions per day</h2>
+      <div class="bars" role="img" aria-label="Questions per day">${d.daily.map((x) => `<span style="--h:${(x.questions / max) * 100}%" title="${x.day}: ${x.questions} question${x.questions === 1 ? "" : "s"}"></span>`).join("")}</div>
+      <div class="bars-axis"><span>${d.daily[0]?.day || ""}</span><span>today</span></div></section>
+    <div class="set-grid two">
+      <section class="panel glass rim"><h2>Not answered by your documents</h2>
+        <p class="hint" style="margin:6px 0 12px">The most asked first. Adding a document that covers them answers them next time.</p>
+        ${d.unanswered.length ? `<div class="qlist">${d.unanswered.map((g) => `<div class="qrow"><span class="q">${esc(g.question)}</span>
+          <span class="chip">${g.times}×</span><button class="btn ghost sm" type="button" data-fill="${esc(g.question)}">Add an answer</button></div>`).join("")}</div>`
+          : `<p class="hint">Nothing yet: every question found an answer.</p>`}</section>
+      <section class="panel glass rim"><h2>Marked not helpful</h2>
+        <p class="hint" style="margin:6px 0 12px">Answers people flagged, with what they said was wrong.</p>
+        ${d.not_helpful_answers.length ? `<div class="qlist">${d.not_helpful_answers.map((a) => `<div class="qrow col"><span class="q">${esc(a.question)}</span>
+          ${a.comment ? `<span class="why-said">“${esc(a.comment)}”</span>` : ""}<small>${ago(new Date(a.at * 1000).toISOString())}</small></div>`).join("")}</div>`
+          : `<p class="hint">No answer has been marked as not helpful.</p>`}</section></div>`;
+  el.querySelectorAll("[data-d]").forEach((b) => b.onclick = () => insightsPage(el, +b.dataset.d));
+  el.querySelectorAll("[data-fill]").forEach((b) => b.onclick = () => {
+    S.addTab = "text"; S.prefill = { title: b.dataset.fill.replace(/\?$/, "") }; go("library");
+  });
 }
 
 /* ================================================================== SETTINGS */
