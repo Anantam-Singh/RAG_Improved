@@ -182,3 +182,8 @@ def test_answers_are_rate_limited(monkeypatch):
     v1.STATE["retriever"].search.return_value.to_dict.return_value = {"hits": [], "params": {}, "timings_ms": {}}
     codes = [client.post("/v1/ask", headers=h, json={"question": "q"}).status_code for _ in range(2)]
     assert codes == [200, 429]
+
+
+def test_a_bare_reference_list_after_the_answer_is_removed():
+    assert v1.clean_answer("Up to 180 euros [1]. Not on weekends [2].\n\n[1]\n[2]") == "Up to 180 euros [1]. Not on weekends [2]."
+    assert v1.clean_answer("Five days [1].") == "Five days [1]." and v1.clean_answer(None) is None

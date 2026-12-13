@@ -6,6 +6,7 @@ that workspace's documents.
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -185,6 +186,14 @@ def job(job_id: str, ws: dict = Depends(workspace)):
 
 
 # ---------------------------------------------------------------------------------------------- questions
+TRAILING_REFS = re.compile(r"(\s*\n\s*(\[\d+\][\s,;]*)+)+\s*$")
+
+
+def clean_answer(text: str | None) -> str | None:
+    """Drops a bare reference list ("[1] [2]") some models append after the answer; inline citations stay."""
+    return TRAILING_REFS.sub("", text).strip() if text else text
+
+
 def _source(h: dict) -> dict:
     return {"n": h["rank"], "document": h["doc_id"].split("/", 1)[-1], "title": h.get("title") or h["doc_id"],
             "part": (h.get("chunk") or 0) + 1, "parts": h.get("n_chunks") or 1, "text": h["text"],
@@ -213,4 +222,4 @@ def ask(body: Question, ws: dict = Depends(workspace)):
     if not found:
         return {**out, "answer": None, "total_ms": round((time.perf_counter() - t0) * 1000)}
     a = grounded_answer(body.question, [s["text"] for s in sources])
-    return {**out, "answer": a.get("answer"), "error": a.get("error"), "total_ms": round((time.perf_counter() - t0) * 1000)}
+    return {**out, "answer": clean_answer(a.get("answer")), "error": a.get("error"), "total_ms": round((time.perf_counter() - t0) * 1000)}
