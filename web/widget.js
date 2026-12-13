@@ -59,7 +59,7 @@
     .dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
     @keyframes b { 50% { opacity: .3; } }
     form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid rgba(20,20,40,.07); background: #fff; }
-    textarea { flex: 1; resize: none; border: 1px solid rgba(20,20,40,.12); border-radius: 14px; padding: 10px 12px; font-size: 14.5px; max-height: 110px; color: #17181c; background: #fff; }
+    textarea { flex: 1; resize: none; border: 1px solid rgba(20,20,40,.12); border-radius: 14px; padding: 10px 12px; font-size: 14.5px; max-height: 110px; color: #17181c; background: #fff; overflow-y: hidden; line-height: 1.4; }
     .send { border: 0; border-radius: 14px; width: 44px; background: ${COLOR}; color: #fff; cursor: pointer; font-size: 18px; }
     .send:disabled { opacity: .45; cursor: default; }
     footer { text-align: center; font-size: 11px; color: #888; padding: 0 0 10px; background: #fff; }
@@ -133,7 +133,10 @@
     busy = false; save(); render(); fit(); input.focus();
   }
 
-  const fit = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 110) + "px"; send.disabled = busy || !input.value.trim(); };
+  const fit = () => {
+    input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 110) + "px";
+    input.style.overflowY = input.scrollHeight > 110 ? "auto" : "hidden"; send.disabled = busy || !input.value.trim();
+  };
   const open = (on) => {
     panel.hidden = !on; fab.setAttribute("aria-expanded", String(on));
     if (on) { render(); input.focus(); }
