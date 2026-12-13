@@ -29,7 +29,7 @@ def fake_state():
 
 def test_health():
     data = client.get("/health").json()
-    assert data["status"] == "ok" and data["points"] == 100 and data["collection"] == "test_collection"
+    assert data["status"] == "ok" and data["benchmark_indexes"] == {"100k": 100}
     assert {"profile", "config_fingerprint", "index_version", "cache"} <= data.keys()
 
 
