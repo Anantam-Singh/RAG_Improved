@@ -168,6 +168,9 @@ class Retriever:
                 docs = corpus == "internal" or workspace is not None
                 thr = self.profile.get("abstain_below_docs" if docs else "abstain_below")
                 params.update(answerable_check(hits, thr if thr is not None else self.profile.get("abstain_below")))
+                gray = self.profile.get("answer_gray_docs") if docs else None
+                if gray is not None and not params.get("answerable") and (params.get("top_score") or -1e9) >= gray:
+                    params["maybe"] = True     # unsure: let the answer model read the closest parts and decide
 
         t["total"] = time.perf_counter() - t0
         params.update({"k": k, "category": category, "source": source, "topic": topic, "source_type": source_type,

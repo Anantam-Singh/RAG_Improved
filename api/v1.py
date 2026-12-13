@@ -484,14 +484,15 @@ def _prepare(body: Question, ws: dict) -> dict:
             res = alt
     sources = [_source(h) for h in res["hits"]]
     found = bool(sources) and (res["params"] or {}).get("answerable", True) is not False
+    maybe = not found and bool(sources) and bool((res["params"] or {}).get("maybe"))
     out = {"question": body.question, "found": found, "sources": sources if found else sources[:3],
            "search_ms": round(res["timings_ms"].get("total", 0)), "with_photo": user_photo is not None,
            **({"searched_for": searched} if searched != body.question else {})}
-    if not found and user_photo is None:
+    if not found and user_photo is None and not maybe:
         return {"out": out, "messages": None}
-    # with the user's own photo, the closest passages go to the model even below the threshold: it decides from
-    # what it sees whether they apply, and must still say when they don't
-    used = sources if found else (sources[:3] if user_photo is not None else [])
+    # unsure (a score in the gray zone), or the user's own photo: the closest passages go to the model even below the
+    # threshold; it decides whether they answer, and its "not in the passages" reply is shown as not found
+    used = sources if found else sources[:3]
     passages = [_context(ws["id"], s) for s in used]
     photos = {s["n"]: img.shrink(b) for s in used if s["photo"] and (b := STATE["images"].get(ws["id"], s["document"]))}
     if photos or user_photo:

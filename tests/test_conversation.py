@@ -150,3 +150,16 @@ def test_adding_or_deleting_a_document_clears_cached_answers():
     v1.STATE["docs"].delete.return_value = {"status": "deleted", "doc_id": "travel-policy"}
     client.delete("/v1/documents/travel-policy", headers=h)
     assert v1.STATE["registry"].content_version(ws["id"]) == before + 1
+
+
+def test_gray_zone_lets_the_model_decide():
+    _, h = new_ws()
+    v1.STATE["retriever"].search.return_value.to_dict.return_value = {
+        "hits": [HIT, {**HIT, "rank": 2}, {**HIT, "rank": 3}, {**HIT, "rank": 4}],
+        "params": {"answerable": False, "maybe": True, "top_score": -8.7}, "timings_ms": {"total": 30}}
+    with patch("precisionrag.llm.complete", return_value={"text": "Yes, 2 days a week with approval [1]."}) as c:
+        r = client.post("/v1/ask", headers=h, json={"question": "can I work from home?", "follow_ups": False}).json()
+    assert r["found"] is True and r["answer"].startswith("Yes") and "[4]" not in c.call_args.args[0][-1]["content"]
+    with patch("precisionrag.llm.complete", return_value={"text": "The retrieved passages do not contain the answer."}):
+        r = client.post("/v1/ask", headers=h, json={"question": "parking at the office?", "follow_ups": False}).json()
+    assert r["found"] is False and r["answer"] is None and r["declined"]

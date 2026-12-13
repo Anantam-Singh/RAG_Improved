@@ -1,0 +1,36 @@
+{
+  "what": "Answer rate on the sample workspace (5 sample policies + 1 photo), CPU profile, MiniLM re-ranker, before and after the gray zone (answer_gray_docs = -9.5; the 3 closest parts go to the answer model, whose 'not in the passages' reply counts as not found).",
+  "date": "2026-12-14",
+  "caveat": "22 hand-written questions on 6 documents; illustrative, not a benchmark. The threshold was chosen on these same questions.",
+  "answer_model": "groq answer_model in config.yaml",
+  "in_domain": {
+    "questions": 12,
+    "answered_before": 7,
+    "answered_after": 10,
+    "top_rerank_score": {
+      "Can I work from home?": -8.682, "Am I allowed to work remotely on Fridays?": 0.574, "What are the core hours?": 4.716,
+      "How much was the taxi including tip?": -1.598, "When do I get my money back after returning something?": 3.484,
+      "Can I carry over unused holiday?": 2.354, "How many vacation days do I have?": -3.044, "Is a cracked screen covered?": -7.666,
+      "How long is the warranty?": 5.256, "How fast is express delivery?": 2.561, "Do you ship abroad?": -6.084,
+      "Who approves remote days?": 5.416
+    },
+    "answered_after_by_question": {
+      "Can I work from home?": true, "Am I allowed to work remotely on Fridays?": false, "What are the core hours?": true,
+      "How much was the taxi including tip?": true, "When do I get my money back after returning something?": true,
+      "Can I carry over unused holiday?": true, "How many vacation days do I have?": true, "Is a cracked screen covered?": true,
+      "How long is the warranty?": true, "How fast is express delivery?": true, "Do you ship abroad?": false,
+      "Who approves remote days?": true
+    }
+  },
+  "off_topic": {
+    "questions": 10,
+    "answered_before": 0,
+    "answered_after": 0,
+    "top_rerank_score": {
+      "Who won the 1998 world cup?": -11.01, "What is the capital of Australia?": -11.195, "Is there a gym at the office?": -11.269,
+      "What is our parking policy?": -9.848, "How do I reset my laptop password?": -11.212, "What is the stock price today?": -10.512,
+      "Write me a poem about cats": -11.246, "What is the company dress code?": -11.357, "Who is the CEO?": -11.233,
+      "How do I book a meeting room?": -11.181
+    }
+  }
+}
