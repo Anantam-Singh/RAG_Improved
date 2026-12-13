@@ -1,0 +1,20 @@
+{
+  "timestamp": "2026-12-13T19:04:41+00:00",
+  "git_commit": "b457bca",
+  "config_fingerprint": "dbe6a0970d",
+  "profile": "gpu",
+  "device": "cuda",
+  "hardware": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.13.14",
+    "cpu_threads": 20,
+    "ram_gb": 15.7,
+    "torch_threads": 14,
+    "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU"
+  },
+  "split": "test",
+  "mode": "hybrid_rerank",
+  "search": {},
+  "index_points": 500000,
+  "filter_mode": "none"
+}

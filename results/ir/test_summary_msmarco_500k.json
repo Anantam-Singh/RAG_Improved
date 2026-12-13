@@ -1,0 +1,68 @@
+{
+  "meta": {
+    "timestamp": "2026-12-13T18:37:00+00:00",
+    "git_commit": "b457bca",
+    "config_fingerprint": "3ba5166bf2",
+    "profile": "gpu",
+    "device": "cuda",
+    "hardware": {
+      "platform": "Windows-11-10.0.26300-SP0",
+      "python": "3.13.14",
+      "cpu_threads": 20,
+      "ram_gb": 15.7,
+      "torch_threads": 14,
+      "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU"
+    },
+    "split": "test",
+    "search": {},
+    "index_points": 500000,
+    "filter_mode": "none"
+  },
+  "data": {
+    "dense": {
+      "mrr@10": 0.4515,
+      "ndcg@10": 0.5349,
+      "hit@5": 0.69,
+      "recall@5": 0.6721,
+      "precision@5": 0.1448,
+      "hit@10": 0.826,
+      "n_queries": 1000
+    },
+    "bm25": {
+      "mrr@10": 0.316,
+      "ndcg@10": 0.3853,
+      "hit@5": 0.499,
+      "recall@5": 0.4778,
+      "precision@5": 0.1038,
+      "hit@10": 0.647,
+      "n_queries": 1000
+    },
+    "hybrid": {
+      "mrr@10": 0.4536,
+      "ndcg@10": 0.5377,
+      "hit@5": 0.698,
+      "recall@5": 0.6797,
+      "precision@5": 0.1464,
+      "hit@10": 0.833,
+      "n_queries": 1000
+    },
+    "dense_rerank": {
+      "mrr@10": 0.5347,
+      "ndcg@10": 0.6051,
+      "hit@5": 0.757,
+      "recall@5": 0.7375,
+      "precision@5": 0.1602,
+      "hit@10": 0.864,
+      "n_queries": 1000
+    },
+    "hybrid_rerank": {
+      "mrr@10": 0.5388,
+      "ndcg@10": 0.6086,
+      "hit@5": 0.761,
+      "recall@5": 0.7422,
+      "precision@5": 0.1612,
+      "hit@10": 0.865,
+      "n_queries": 1000
+    }
+  }
+}

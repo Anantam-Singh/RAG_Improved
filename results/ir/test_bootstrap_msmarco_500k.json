@@ -1,0 +1,111 @@
+{
+  "meta": {
+    "timestamp": "2026-12-13T18:37:53+00:00",
+    "git_commit": "b457bca",
+    "config_fingerprint": "3ba5166bf2",
+    "profile": "gpu",
+    "device": "cuda",
+    "hardware": {
+      "platform": "Windows-11-10.0.26300-SP0",
+      "python": "3.13.14",
+      "cpu_threads": 20,
+      "ram_gb": 15.7,
+      "torch_threads": 14,
+      "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU"
+    },
+    "collection": "msmarco_500k"
+  },
+  "data": {
+    "bootstrap": {
+      "hybrid_vs_dense": {
+        "mrr@10": {
+          "mean_diff": 0.0022,
+          "ci95_low": -0.0071,
+          "ci95_high": 0.0107,
+          "wins": 141,
+          "ties": 769,
+          "losses": 90
+        },
+        "recall@5": {
+          "mean_diff": 0.0076,
+          "ci95_low": -0.0065,
+          "ci95_high": 0.0211,
+          "wins": 31,
+          "ties": 946,
+          "losses": 23
+        }
+      },
+      "hybrid_rerank_vs_dense": {
+        "mrr@10": {
+          "mean_diff": 0.0873,
+          "ci95_low": 0.0657,
+          "ci95_high": 0.1084,
+          "wins": 390,
+          "ties": 409,
+          "losses": 201
+        },
+        "recall@5": {
+          "mean_diff": 0.0702,
+          "ci95_low": 0.0445,
+          "ci95_high": 0.0946,
+          "wins": 136,
+          "ties": 807,
+          "losses": 57
+        }
+      },
+      "dense_rerank_vs_dense": {
+        "mrr@10": {
+          "mean_diff": 0.0832,
+          "ci95_low": 0.062,
+          "ci95_high": 0.1046,
+          "wins": 387,
+          "ties": 409,
+          "losses": 204
+        },
+        "recall@5": {
+          "mean_diff": 0.0654,
+          "ci95_low": 0.04,
+          "ci95_high": 0.0899,
+          "wins": 131,
+          "ties": 811,
+          "losses": 58
+        }
+      },
+      "hybrid_rerank_vs_dense_rerank": {
+        "mrr@10": {
+          "mean_diff": 0.0041,
+          "ci95_low": -0.0002,
+          "ci95_high": 0.009,
+          "wins": 52,
+          "ties": 908,
+          "losses": 40
+        },
+        "recall@5": {
+          "mean_diff": 0.0047,
+          "ci95_low": -0.0055,
+          "ci95_high": 0.0147,
+          "wins": 17,
+          "ties": 971,
+          "losses": 12
+        }
+      }
+    },
+    "candidate_recall": {
+      "10": {
+        "dense": 0.824,
+        "bm25": 0.647,
+        "union": 0.865
+      },
+      "20": {
+        "dense": 0.899,
+        "bm25": 0.756,
+        "union": 0.931
+      },
+      "50": {
+        "dense": 0.952,
+        "bm25": 0.838,
+        "union": 0.974
+      }
+    }
+  }
+}
