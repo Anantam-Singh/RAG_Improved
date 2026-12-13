@@ -1,12 +1,33 @@
-# Optional: run Qdrant with Docker instead of the native binary (Linux / macOS / Windows with Docker Desktop).
-#   docker compose up -d
+# The whole system in one command (Docker Desktop on Windows / macOS, or Docker on Linux):
+#   copy .env.example to .env, set PRECISIONRAG_API_KEY (and GROQ_API_KEY for AI answers), then
+#   docker compose up -d --build        → http://localhost:8765
+# A fresh install starts with an empty library: upload documents on the Library page.
+# Qdrant only listens inside the compose network; the app is the only published port.
 services:
   qdrant:
     image: qdrant/qdrant:v1.19.1
-    ports:
-      - "6333:6333"
-      - "6334:6334"
+    restart: unless-stopped
     volumes:
       - ./qdrant_storage:/qdrant/storage
     environment:
       QDRANT__TELEMETRY_DISABLED: "true"
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on: [qdrant]
+    ports:
+      - "8765:8765"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      DEVICE: cpu
+    volumes:
+      - app-cache:/app/.cache        # downloaded models (about 300 MB), kept across restarts
+      - app-data:/app/data           # change history of every document
+
+volumes:
+  app-cache:
+  app-data:
