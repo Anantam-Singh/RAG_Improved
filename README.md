@@ -37,8 +37,14 @@ was kept.
   is "not in your documents", and the language model is not asked to make one up.
 - **Insights for admins.** How many questions were asked, how often the documents had the answer, the questions they
   could not answer (most asked first, with a button to add an answer), and the answers people marked as not helpful.
-- **Library and Settings.** Browse every document and its indexed parts, see its version history, delete it; manage
-  members and invitation links; issue an API key for other tools; delete the workspace.
+- **A chat box for the company's website.** One line to paste:
+  `<script src="https://your-server/ui/widget.js" data-key="prag_…" async></script>`. Visitors get the same cited,
+  streamed answers and suggested questions. The key in that line is visible to anyone, so website keys can only ask
+  (viewer role) and only work from the sites listed when the key was created; everything else is refused.
+- **API keys per tool.** Besides the main admin key, admins create named keys limited to a role (a help-desk bot gets
+  an ask-only key), see when each was last used, and revoke them one by one.
+- **Library and Settings.** Browse every document and its indexed parts, see its version history, refresh an imported
+  web page, delete it; manage members, invitation links and keys; delete the workspace.
 
 The web app is light and airy, with glass panels, light that follows the cursor and an iridescent lens on the start
 page; there is a dark theme too. It is plain HTML, CSS and JS with no build step, works on phones, and respects
@@ -173,6 +179,9 @@ curl -N -X POST http://127.0.0.1:8765/v1/ask/stream -H "X-API-Key: $KEY" -H "Con
 | `GET /v1/jobs/{id}` | progress: queued, running, done (with part count) or error |
 | `GET /v1/documents`, `GET` / `DELETE /v1/documents/{id}`, `GET /v1/documents/{id}/image` | the library, one document with its parts and history, a stored photo, delete |
 | `POST /v1/ask`, `POST /v1/ask/stream` | cited answer (optionally with `history` and an attached `image`), as JSON or server-sent events |
+| `GET` / `POST /v1/workspace/keys`, `DELETE /v1/workspace/keys/{id}` | named API keys with a role (and, for the website widget, the allowed sites) |
+| `POST /v1/documents/{id}/refresh` | fetch an imported web page again; unchanged pages are not re-indexed |
+| `GET /v1/widget` | what the website chat widget shows in its header |
 | `POST /v1/answers/{id}/feedback` | mark an answer helpful or not, with an optional comment |
 | `GET /v1/insights?days=30` | admins: questions, answer rate, unanswered questions, unhelpful answers |
 | `GET /v1/search?q=…` | the ranked passages only |
@@ -229,6 +238,7 @@ precisionrag/   config · data · documents (parse + chunk) · encoders · store
 api/            main (start-up, benchmark endpoints) · v1 (the workspace API) · people (accounts and teams)
                 security (signup, shared rate limits) · jobs (background uploads, status in SQLite)
 web/            index.html · style.css · app.js (start page, accounts, Ask, Library, Insights, Settings, Account)
+                widget.js (the website chat box: one script tag, shadow DOM, no dependencies)
 scripts/        index building, every evaluation and experiment above
 tests/          offline tests: accounts, workspaces and isolation, photos, file formats, conversation and streaming,
                 insights, scaling, URL safety, API, rate limits, chunking, fusion, metrics
