@@ -561,13 +561,45 @@ async function accountPage(el) {
 const cleanAnswer = (t) => String(t || "").replace(/(\s*\n\s*(\[\d+\][\s,;]*)+)+\s*$/, "").trim();
 const citedIn = (t) => new Set([...String(t || "").matchAll(/\[(\d{1,2})\]/g)].map((m) => +m[1]));
 function renderAnswer(text, animate) {
-  let i = 0;
-  // glue each [n] to the word before it (U+2060 word joiner), so a citation never starts a line
-  return esc(cleanAnswer(text)).replace(/[ \t]+\[(\d{1,2})\]/g, "\u2060[$1]").split(/(\s+)/).map((w) => {
+  // A small, safe Markdown subset (the text is escaped first): **bold**, `code`, "* " / "- " / "1. " list lines and
+  // "#" headings. Each word is its own span (for the fade-in), so bold and code are tracked word by word.
+  let i = 0, bold = false, code = false;
+  const words = (line) => line.replace(/[ \t]+\[(\d{1,2})\]/g, "\u2060[$1]").split(/(\s+)/).map((w) => {
     if (!w || /^\s+$/.test(w)) return w;
-    const html = w.replace(/\[(\d{1,2})\]/g, '<button type="button" class="cite" data-n="$1" aria-label="Source $1">$1</button>');
+    let html = "";
+    for (const part of w.split(/(\*\*|`)/)) {
+      if (part === "**") { bold = !bold; continue; }
+      if (part === "`") { code = !code; continue; }
+      if (!part) continue;
+      let h = part.replace(/\[(\d{1,2})\]/g, '<button type="button" class="cite" data-n="$1" aria-label="Source $1">$1</button>');
+      if (code) h = `<code>${h}</code>`;
+      if (bold) h = `<b>${h}</b>`;
+      html += h;
+    }
+    if (!html) return "";
     return animate && !reduced ? `<span class="w wd" style="animation-delay:${Math.min(i++ * 22, 1600)}ms">${html}</span>` : `<span class="wd">${html}</span>`;
   }).join("");
+  const out = [];
+  let list = null;
+  const close = () => { if (list) { out.push(`<${list.tag} class="md-list">${list.items.join("")}</${list.tag}>`); list = null; } };
+  for (const raw of esc(cleanAnswer(text)).split("\n")) {
+    const li = raw.match(/^\s*(?:[*\-•]|(\d{1,2})[.)])\s+(.*)$/);
+    if (li) {
+      const tag = li[1] ? "ol" : "ul";
+      if (!list || list.tag !== tag) { close(); list = { tag, items: [] }; }
+      bold = code = false;
+      list.items.push(`<li>${words(li[2])}</li>`);
+      continue;
+    }
+    if (!raw.trim() && list) continue;            // a blank line inside a list
+    close();
+    bold = code = false;
+    const h = raw.match(/^\s*#{1,4}\s+(.*)$/);
+    out.push(h ? `<b>${words(h[1])}</b>` : words(raw));
+    out.push("\n");
+  }
+  close();
+  return out.join("").replace(/\n+$/, "").replace(/\n(?=<[ou]l)/g, "").replace(/(<\/[ou]l>)\n/g, "$1");
 }
 function saveChat() { localStorage.setItem(`prag-chat-${S.ws.id}`, JSON.stringify(S.chat.slice(-40))); }
 
