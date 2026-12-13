@@ -26,6 +26,7 @@ const I = {
   doc: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>',
   quote: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h4v4c0 3-2 5-4 6M15 7h4v4c0 3-2 5-4 6"/></svg>',
   shield: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>',
+  camera: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg>',
   copy: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
 };
 
@@ -62,6 +63,40 @@ async function copy(text, label = "Copied") {
   try { await navigator.clipboard.writeText(text); toast(label, "good"); } catch { toast("Copy failed: select the text and copy it", "bad"); }
 }
 async function config() { return S.cfg || (S.cfg = await api("/config").catch(() => ({ signup: "open", answers: true, max_upload_mb: 25, allowed_types: [] }))); }
+
+/* ------------------------------------------------------------------ photos */
+const photoCache = new Map();          // document id -> object URL of its stored photo
+async function photoURL(id) {
+  if (!photoCache.has(id)) {
+    photoCache.set(id, fetch(`/v1/documents/${encodeURIComponent(id)}/image`, { headers: { "X-API-Key": store.key } })
+      .then((r) => (r.ok ? r.blob() : null)).then((b) => (b ? URL.createObjectURL(b) : null)).catch(() => null));
+  }
+  return photoCache.get(id);
+}
+function forgetPhoto(id) { const p = photoCache.get(id); photoCache.delete(id); p?.then((u) => u && URL.revokeObjectURL(u)); }
+/* fill every <img data-photo="id"> below `root` once its photo has loaded */
+function loadPhotos(root) {
+  root.querySelectorAll("img[data-photo]:not([src])").forEach(async (im) => {
+    const u = await photoURL(im.dataset.photo);
+    if (u) { im.src = u; im.onload = () => im.classList.add("in"); } else im.remove();
+  });
+}
+const isPhotoFile = (f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp|bmp|tiff?|heic|heif)$/i.test(f.name);
+/* a photo chosen for a question: shrink in the browser when it can decode it (HEIC usually not: sent as is) */
+async function photoForQuestion(file) {
+  const read = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(blob); });
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = (side) => Math.min(1, side / Math.max(bmp.width, bmp.height));
+    const draw = (side, q) => { const k = scale(side), c = document.createElement("canvas");
+      c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+      c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height); return c.toDataURL("image/jpeg", q); };
+    return { send: draw(1600, .85), thumb: draw(360, .7) };
+  } catch {
+    if (file.size > 9 * 2 ** 20) throw new Error("That photo is too large to attach (over 9 MB).");
+    return { send: await read(file), thumb: null };
+  }
+}
 
 /* ------------------------------------------------------------------ light */
 let raf = 0, px = -999, py = -999;
@@ -338,18 +373,23 @@ function renderAnswer(text, animate) {
 function saveChat() { localStorage.setItem(`prag-chat-${S.ws.id}`, JSON.stringify(S.chat.slice(-40))); }
 
 function messageHtml(m, idx, animate) {
-  if (m.role === "q") return `<div class="msg-q">${esc(m.text)}</div>`;
-  if (m.pending) return `<div class="msg-a"><div class="who"><span class="logo-mark"></span>Searching your documents</div><div class="thinking"><i></i><i></i><i></i></div></div>`;
+  if (m.role === "q") return `<div class="msg-q">${m.thumb ? `<img src="${m.thumb}" alt="Your photo">` : m.photo ? `<span class="chip">${I.camera} photo attached</span>` : ""}${esc(m.text)}</div>`;
+  if (m.pending) return `<div class="msg-a"><div class="who"><span class="logo-mark"></span>${S.chat.at(-2)?.photo ? "Looking at your photo and searching your documents" : "Searching your documents"}</div><div class="thinking"><i></i><i></i><i></i></div></div>`;
   if (m.error) return `<div class="msg-a"><div class="error">${esc(m.error)}</div></div>`;
   const card = (s) => `<div class="src glass rim" data-n="${s.n}" id="s${idx}-${s.n}">
-      <div class="top"><span class="n">${s.n}</span><span class="t">${esc(s.title)}</span><span class="p">${s.parts > 1 ? `part ${s.part} of ${s.parts}` : ""}</span></div>
-      <div class="body">${esc(s.text)}</div></div>`;
+      <div class="top"><span class="n">${s.n}</span>${s.photo ? `<img class="mini" data-photo="${esc(s.document)}" alt="">` : ""}<span class="t">${esc(s.title)}</span><span class="p">${s.photo ? "photo" : s.parts > 1 ? `part ${s.part} of ${s.parts}` : ""}</span></div>
+      <div class="body">${s.photo ? `<img class="big" data-photo="${esc(s.document)}" alt="${esc(s.title)}">` : ""}${esc(s.text)}</div></div>`;
   const all = m.sources || [], cited = citedIn(m.answer);
   const used = m.answer && cited.size ? all.filter((s) => cited.has(s.n)) : all, rest = all.filter((s) => !used.includes(s));
   const srcs = used.map(card).join("");
   const more = rest.length ? `<details class="more"><summary>${rest.length} other passage${rest.length === 1 ? "" : "s"} searched</summary><div class="sources">${rest.map(card).join("")}</div></details>` : "";
   const nc = citedIn(m.answer).size || (m.sources || []).length;
   const head = `<div class="who"><span class="logo-mark"></span>${m.found ? `Answered from ${nc} passage${nc === 1 ? "" : "s"}` : "Searched your documents"}${m.ms ? ` · ${(m.ms / 1000).toFixed(1)} s` : ""}</div>`;
+  if (!m.found && m.answer) {        // a photo was attached and nothing in the documents matched
+    return `<div class="msg-a" data-i="${idx}">${head}<div class="answer">${renderAnswer(m.answer, animate)}</div>
+      <p class="hint" style="margin:10px 0 0">Nothing in your documents matched, so this answer is about your photo only.</p>
+      <div class="msg-tools"><button class="btn soft sm" data-copy="${idx}" type="button">${I.copy} Copy</button></div></div>`;
+  }
   if (!m.found) {
     return `<div class="msg-a" data-i="${idx}">${head}<div class="notfound"><div class="ic">${I.search}</div><div><b>Not in your documents</b>
       <p>Nothing in this workspace answers that closely enough, so no answer was written. Try rephrasing, or <a href="#/library">add a document</a> that covers it.</p></div></div>
@@ -365,14 +405,41 @@ function messageHtml(m, idx, animate) {
 async function askPage(el) {
   const docs = S.ws.documents || 0;
   el.innerHTML = `<div class="chat"><div class="thread" id="thread"></div>
-    <form class="composer glass rim" id="cf"><textarea id="cq" rows="1" placeholder="${docs ? "Ask about your documents…" : "Add documents in the Library first"}" aria-label="Your question"></textarea>
-      <button class="send" id="cs" type="submit" aria-label="Ask" disabled>${I.send}</button></form>
+    <div class="dock"><div class="attached" id="att" hidden></div>
+    <form class="composer glass rim" id="cf">
+      <label class="icon-btn attach" title="Ask about a photo" aria-label="Attach a photo">${I.camera}<input type="file" id="cp" accept="image/*" hidden></label>
+      <textarea id="cq" rows="1" placeholder="${docs ? "Ask about your documents, or attach a photo…" : "Add documents in the Library first"}" aria-label="Your question"></textarea>
+      <button class="send" id="cs" type="submit" aria-label="Ask" disabled>${I.send}</button></form></div>
     <div class="composer-note">Answers come only from ${esc(S.ws.name)}'s documents and cite them.${S.chat.length ? ` <a href="#" id="clear">Clear conversation</a>` : ""}</div></div>`;
   const ta = document.getElementById("cq"), send = document.getElementById("cs");
-  const fit = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 180) + "px"; send.disabled = !ta.value.trim() || S.busy; };
+  const fit = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 180) + "px"; send.disabled = (!ta.value.trim() && !S.attach) || S.busy; };
+  const att = document.getElementById("att"), cf = document.getElementById("cf");
+  const paintAttach = () => {
+    att.hidden = !S.attach;
+    att.innerHTML = S.attach ? `${S.attach.thumb ? `<img src="${S.attach.thumb}" alt="">` : `<span class="ph">${I.camera}</span>`}<span>${esc(S.attach.name)}</span>
+      <button type="button" class="icon-btn" id="att-x" aria-label="Remove photo">${I.x}</button>` : "";
+    document.getElementById("att-x")?.addEventListener("click", () => { S.attach = null; paintAttach(); fit(); });
+    fit();
+  };
+  const attach = async (file) => {
+    if (!file || !isPhotoFile(file)) return toast("Only photos can be attached to a question. Add documents in the Library.", "bad");
+    try { S.attach = { ...(await photoForQuestion(file)), name: file.name || "pasted photo" }; paintAttach(); ta.focus(); }
+    catch (e) { toast(e.message, "bad"); }
+  };
+  document.getElementById("cp").onchange = (e) => { attach(e.target.files[0]); e.target.value = ""; };
+  ta.addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files || [])].find(isPhotoFile); if (f) { e.preventDefault(); attach(f); } });
+  ["dragenter", "dragover"].forEach((t) => cf.addEventListener(t, (e) => { e.preventDefault(); cf.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((t) => cf.addEventListener(t, (e) => { e.preventDefault(); cf.classList.remove("over"); }));
+  cf.addEventListener("drop", (e) => attach([...(e.dataTransfer?.files || [])][0]));
   ta.addEventListener("input", fit);
-  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!send.disabled) document.getElementById("cf").requestSubmit(); } });
-  document.getElementById("cf").onsubmit = (e) => { e.preventDefault(); const q = ta.value.trim(); if (q) { ta.value = ""; fit(); ask(q); } };
+  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!send.disabled) cf.requestSubmit(); } });
+  cf.onsubmit = (e) => {
+    e.preventDefault();
+    const q = ta.value.trim() || (S.attach ? "What is in this photo, and what do our documents say about it?" : "");
+    if (!q) return;
+    const photo = S.attach; S.attach = null; ta.value = ""; paintAttach(); ask(q, photo);
+  };
+  paintAttach();
   document.getElementById("clear")?.addEventListener("click", (e) => { e.preventDefault(); S.chat = []; saveChat(); askPage(el); });
   await paintThread(false);
   ta.focus({ preventScroll: true });
@@ -396,6 +463,7 @@ async function paintThread(animateLast) {
     return;
   }
   th.innerHTML = S.chat.map((m, i) => messageHtml(m, i, animateLast && i === S.chat.length - 1)).join("");
+  loadPhotos(th);
   th.querySelectorAll(".cite").forEach((b) => b.onclick = () => {
     const i = b.closest(".msg-a").dataset.i, c = document.getElementById(`s${i}-${b.dataset.n}`);
     if (!c) return;
@@ -409,14 +477,14 @@ async function paintThread(animateLast) {
   if (last) last.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "end" });
 }
 
-async function ask(q) {
+async function ask(q, photo = null) {
   if (S.busy) return;
   S.busy = true;
-  S.chat.push({ role: "q", text: q }, { role: "a", pending: true });
+  S.chat.push({ role: "q", text: q, thumb: photo?.thumb || null, photo: !!photo }, { role: "a", pending: true });
   await paintThread(false);
   const t0 = performance.now(), slot = S.chat.length - 1;
   try {
-    const r = await post("/v1/ask", { question: q });
+    const r = await post("/v1/ask", { question: q, ...(photo ? { image: photo.send } : {}) });
     S.chat[slot] = { role: "a", found: r.found, answer: r.answer, sources: r.sources, ms: performance.now() - t0,
       note: r.error ? "The answer service is not configured or unavailable." : "" };
   } catch (e) {
@@ -429,12 +497,14 @@ async function ask(q) {
 }
 
 /* ================================================================== LIBRARY */
-const kindOf = (d) => (d.url ? "web" : d.filename ? d.filename.split(".").pop().toLowerCase() : "text");
+const kindOf = (d) => (d.photo ? "photo" : d.url ? "web" : d.filename ? d.filename.split(".").pop().toLowerCase() : "text");
 async function libraryPage(el) {
   const cfg = await config();
-  const types = (cfg.allowed_types || []).filter((t) => ![".markdown", ".htm"].includes(t)).map((t) => t.slice(1).toUpperCase());
+  const short = (list, skip) => (list || []).filter((t) => !skip.includes(t)).map((t) => t.slice(1).toUpperCase());
+  const types = short(cfg.document_types || cfg.allowed_types, [".markdown", ".htm"]);
+  const ptypes = short(cfg.photo_types, [".jpeg", ".tif", ".heif", ".bmp"]);
   el.innerHTML = `<div class="page-head"><div><span class="eyebrow">Library</span><h1>Your documents</h1>
-      <p>Everything here can be searched and quoted on the Ask page. Adding a document with the same name again replaces the old version.</p></div></div>
+      <p>Documents and photos here can be searched and quoted on the Ask page. Adding one with the same name again replaces the old version.</p></div></div>
     <div class="lib-grid">
       <section class="panel glass rim"><h2>Add data</h2>
         <div class="seg add-tabs" id="tabs" role="tablist">${[["files", "Files"], ["url", "Web page"], ["text", "Text"]].map(([k, l]) =>
@@ -451,10 +521,14 @@ async function libraryPage(el) {
     const box = document.getElementById("add");
     if (S.addTab === "files") {
       box.innerHTML = `<label class="drop" id="drop" tabindex="0"><input type="file" id="fi" multiple hidden accept="${(cfg.allowed_types || []).join(",")}">
-        <span class="ic">${I.up}</span><b>Drop files here, or click to choose</b><span class="hint">Up to ${cfg.max_upload_mb} MB each · several at once is fine</span>
-        <div class="formats">${types.map((t) => `<span>${t}</span>`).join("")}</div></label>`;
+        <span class="ic">${I.up}</span><b>Drop documents or photos here, or click to choose</b><span class="hint">Up to ${cfg.max_upload_mb} MB each · several at once is fine</span>
+        <div class="formats">${types.map((t) => `<span>${t}</span>`).join("")}${ptypes.map((t) => `<span class="ph">${t}</span>`).join("")}</div></label>
+        <div class="photo-row"><label class="btn ghost sm">${I.camera} Add photos<input type="file" id="fp" accept="image/*" capture="environment" multiple hidden></label>
+          <span class="hint">${cfg.photo_descriptions === false ? "Photos are kept with their name and date only (AI descriptions are off)." : "The AI reads each photo, including any text in it, so you can search and ask about it."}</span></div>`;
       const drop = document.getElementById("drop"), fi = document.getElementById("fi");
       fi.onchange = () => { if (fi.files.length) uploadFiles([...fi.files]); fi.value = ""; };
+      const fp = document.getElementById("fp");
+      fp.onchange = () => { if (fp.files.length) uploadFiles([...fp.files]); fp.value = ""; };
       drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fi.click(); } });
       ["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
       ["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
@@ -520,10 +594,11 @@ function paintDocs() {
     return;
   }
   box.innerHTML = docs.map((d, i) => { const k = kindOf(d); return `<button type="button" class="doc glass rim" data-id="${esc(d.id)}" style="animation-delay:${Math.min(i * 25, 300)}ms">
-    <span class="ftype ${["pdf", "docx", "web", "text"].includes(k) ? k : ""}">${esc(k === "text" ? "txt" : k)}</span>
-    <span style="min-width:0"><span class="t" style="display:block">${esc(d.title)}</span><span class="m" style="display:block">${esc(d.url ? new URL(d.url).hostname : d.filename || "pasted text")} · ${d.parts} part${d.parts === 1 ? "" : "s"}${d.version > 1 ? ` · version ${d.version}` : ""}</span></span>
+    <span class="ftype ${["pdf", "docx", "web", "text", "photo"].includes(k) ? k : ""}">${k === "photo" ? `<img data-photo="${esc(d.id)}" alt="">${I.camera}` : esc(k === "text" ? "txt" : k)}</span>
+    <span style="min-width:0"><span class="t" style="display:block">${esc(d.title)}</span><span class="m" style="display:block">${esc(d.url ? new URL(d.url).hostname : d.filename || "pasted text")} · ${d.photo ? "photo" : `${d.parts} part${d.parts === 1 ? "" : "s"}`}${d.version > 1 ? ` · version ${d.version}` : ""}</span></span>
     <span class="r">${ago(d.updated_at)}</span></button>`; }).join("") || `<div class="empty"><b>No match</b>No document matches “${esc(S.filter)}”.</div>`;
   box.querySelectorAll(".doc").forEach((b) => b.onclick = () => openDoc(b.dataset.id));
+  loadPhotos(box);
 }
 
 async function uploadFiles(files) {
@@ -543,6 +618,7 @@ function track(jobs) {
       let cur; try { cur = await api(`/v1/jobs/${j.id}`); } catch { continue; }
       Object.assign(j, cur); paintJobs();
       if (cur.status === "done" || cur.status === "error") {
+        if (cur.kind === "photo") forgetPhoto(cur.doc);
         if (cur.status === "error") toast(`${j.name}: ${cur.error.replace(/^\w+Error: /, "")}`, "bad");
         else if (jobs.length === 1) toast(cur.result.status === "unchanged" ? `${cur.result.title || j.name} is unchanged` : `${cur.result.title || j.name} ${cur.result.status === "updated" ? `updated to version ${cur.result.version}` : "added"}`, "good");
         if (--left === 0) { if (jobs.length > 1) toast(`${jobs.length} documents processed`, "good"); await refreshWs(); const d = document.getElementById("st-d"); if (d) { d.textContent = S.ws.documents; document.getElementById("st-p").textContent = S.ws.parts; } loadDocs(); }
@@ -556,8 +632,8 @@ function paintJobs() {
   const box = document.getElementById("jobs"); if (!box) return;
   box.innerHTML = S.jobs.map((j) => {
     const r = j.result || {};
-    const st = j.status === "done" ? (r.status === "unchanged" ? "unchanged" : `${r.chunks} part${r.chunks === 1 ? "" : "s"} · ${(r.ms / 1000).toFixed(1)} s`)
-      : j.status === "error" ? esc((j.error || "failed").replace(/^\w+Error: /, "")) : j.status === "running" ? "reading…" : "waiting…";
+    const st = j.status === "done" ? (r.status === "unchanged" ? "unchanged" : `${r.photo ? "photo read" : `${r.chunks} part${r.chunks === 1 ? "" : "s"}`} · ${(r.ms / 1000).toFixed(1)} s`)
+      : j.status === "error" ? esc((j.error || "failed").replace(/^\w+Error: /, "")) : j.status === "running" ? (j.kind === "photo" ? "looking at the photo…" : "reading…") : "waiting…";
     return `<div class="job"><div class="row"><span class="nm">${esc(r.title || j.name)}</span><span class="st is-${j.status}">${st}</span></div><div class="bar is-${j.status}"><i></i></div></div>`;
   }).join("");
 }
@@ -572,19 +648,21 @@ async function openDoc(id) {
   drawer.classList.add("open"); drawer.setAttribute("aria-hidden", "false");
   try {
     const d = await api(`/v1/documents/${encodeURIComponent(id)}`);
-    panel.innerHTML = `<div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start"><div><span class="eyebrow">${d.url ? "Web page" : d.filename ? "File" : "Text"}</span>
+    panel.innerHTML = `<div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start"><div><span class="eyebrow">${d.photo ? "Photo" : d.url ? "Web page" : d.filename ? "File" : "Text"}</span>
         <h2 style="margin-top:10px">${esc(d.title)}</h2>
         <p class="hint" style="margin:8px 0 0">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">${esc(d.url)}</a> · ` : d.filename ? esc(d.filename) + " · " : ""}version ${d.version} · updated ${ago(d.updated_at)}</p></div>
         <button class="icon-btn" data-close aria-label="Close">${I.x}</button></div>
+      ${d.photo ? `<img class="drawer-photo" data-photo="${esc(id)}" alt="${esc(d.title)}">` : ""}
       <div style="display:flex;gap:8px;margin-top:18px"><button class="btn sm" id="d-ask" type="button">Ask about this</button><button class="btn danger sm" id="d-del" type="button">Delete</button></div>
       ${d.history.length > 1 ? `<div class="sources-label" style="margin-top:24px">History</div><ul class="timeline">${d.history.slice().reverse().map((h) => `<li>${esc(h.action)} · version ${h.version ?? "–"} · ${ago(h.at)}</li>`).join("")}</ul>` : ""}
-      <div class="sources-label" style="margin-top:24px">What is searchable · ${d.parts.length} part${d.parts.length === 1 ? "" : "s"}</div>
-      ${d.parts.map((p) => `<div class="part"><b>PART ${p.part}</b>${esc(p.text)}</div>`).join("")}`;
+      <div class="sources-label" style="margin-top:24px">${d.photo ? "What the AI saw in this photo (this is what is searched)" : `What is searchable · ${d.parts.length} part${d.parts.length === 1 ? "" : "s"}`}</div>
+      ${d.parts.map((p) => `<div class="part">${d.photo ? "" : `<b>PART ${p.part}</b>`}${esc(p.text)}</div>`).join("")}`;
+    loadPhotos(panel);
     document.getElementById("d-ask").onclick = () => { closeDrawer(); go("ask"); setTimeout(() => { const t = document.getElementById("cq"); if (t) { t.value = `According to "${d.title}", `; t.dispatchEvent(new Event("input")); t.focus(); } }, 300); };
     document.getElementById("d-del").onclick = async (e) => {
       if (!confirm(`Delete “${d.title}”? It will no longer be searchable or quoted. This cannot be undone.`)) return;
       e.target.disabled = true;
-      try { await api(`/v1/documents/${encodeURIComponent(id)}`, { method: "DELETE" }); toast(`Deleted ${d.title}`, "good"); closeDrawer(); await refreshWs(); loadDocs(); }
+      try { await api(`/v1/documents/${encodeURIComponent(id)}`, { method: "DELETE" }); forgetPhoto(id); toast(`Deleted ${d.title}`, "good"); closeDrawer(); await refreshWs(); loadDocs(); }
       catch (err) { toast(err.message, "bad"); e.target.disabled = false; }
     };
   } catch (e) { panel.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
