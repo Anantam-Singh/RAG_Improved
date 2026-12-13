@@ -31,6 +31,7 @@ from precisionrag.rerank import reranker_name
 from precisionrag.retriever import MODES, Retriever
 from precisionrag.store import Store
 from precisionrag.updates import Updater, index_version
+from precisionrag.images import IMAGE_EXT, ImageStore, descriptions_enabled
 from precisionrag.workspaces import Registry, WorkspaceDocs
 
 state: dict = {}
@@ -77,7 +78,8 @@ async def lifespan(app: FastAPI):
     docs_retriever = Retriever(docs_store, device=dev("docs"))
     docs_retriever.warmup()
     jobs = Jobs()
-    v1.STATE.update(registry=Registry(), docs=WorkspaceDocs(docs_store), retriever=docs_retriever, jobs=jobs)
+    v1.STATE.update(registry=Registry(), docs=WorkspaceDocs(docs_store), retriever=docs_retriever, jobs=jobs,
+                    images=ImageStore())
     # MS MARCO benchmark indexes, only if they have been built (scripts/build_index.py)
     state["retrievers"] = {}
     for name, coll in INDEXES.items():
@@ -164,7 +166,9 @@ def public_config():
     """What the web app needs to know before the first request."""
     from precisionrag.answer import available_keys
     return {"version": VERSION, "signup": signup_mode(), "answers": bool(available_keys()),
-            "max_upload_mb": round(v1.max_upload_bytes() / 2**20, 1), "allowed_types": sorted(ALLOWED)}
+            "max_upload_mb": round(v1.max_upload_bytes() / 2**20, 1), "allowed_types": sorted(v1.ACCEPTED),
+            "document_types": sorted(ALLOWED), "photo_types": sorted(IMAGE_EXT),
+            "photo_descriptions": descriptions_enabled() and bool(available_keys())}
 
 
 @app.get("/meta", dependencies=[Depends(require_read_key)])

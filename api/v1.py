@@ -11,15 +11,18 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from api.security import answer_limit, require_signup_allowed, signup_limit, upload_limit
 from precisionrag import changelog
+from precisionrag import images as img
 from precisionrag.documents import ALLOWED, extract_text, slugify
 
+ACCEPTED = ALLOWED | img.IMAGE_EXT
+
 router = APIRouter(prefix="/v1", tags=["workspaces"])
-STATE: dict = {}          # filled by api.main at start-up: registry, docs, retriever, jobs
+STATE: dict = {}          # filled by api.main at start-up: registry, docs, retriever, jobs, images
 
 
 def max_upload_bytes() -> int:
@@ -54,6 +57,8 @@ class UrlDoc(BaseModel):
 
 class Question(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
+    image: str | None = Field(None, max_length=12_000_000,
+                              description="optional photo to ask about, as a data URL (data:image/jpeg;base64,…)")
 
 
 # ---------------------------------------------------------------------------------------------- workspace
@@ -90,6 +95,7 @@ def rotate_key(ws: dict = Depends(workspace)):
 def delete_workspace(ws: dict = Depends(workspace)):
     """Deletes the workspace, every document in it, and its key."""
     STATE["docs"].delete_all(ws["id"])
+    STATE["images"].delete_all(ws["id"])
     STATE["registry"].delete(ws["id"])
     return {"status": "deleted", "id": ws["id"]}
 
@@ -99,27 +105,46 @@ def _submit(ws: dict, kind: str, info: dict, work) -> dict:
     return STATE["jobs"].submit(kind, {**info, "workspace": ws["id"]}, work)
 
 
+def _add_text(wid: str, slug: str, text: str, title: str, **kw) -> dict:
+    STATE["images"].delete(wid, slug)          # a photo replaced by a text document of the same name
+    return STATE["docs"].add(wid, slug, text, title, **kw)
+
+
+def _add_photo(wid: str, slug: str, data: bytes, title: str, filename: str) -> dict:
+    """Photo -> safe JPEG on disk + a description the search engine can rank (see precisionrag/images.py)."""
+    p = img.prepare(data)
+    desc = img.describe(p["model"], title) if img.descriptions_enabled() else None
+    STATE["images"].save(wid, slug, p["store"])
+    text = img.index_text(title, desc, p["taken"], p["width"], p["height"])
+    return {**STATE["docs"].add(wid, slug, text, title, filename=filename, source="photo"), "photo": True}
+
+
 @router.post("/documents", status_code=202, dependencies=[Depends(upload_limit)])
 async def upload(files: list[UploadFile] = File(...), title: str | None = Form(None), id: str | None = Form(None),
                  ws: dict = Depends(workspace)):
-    """Upload files (PDF, DOCX, TXT, MD, HTML). Each becomes a document, split into overlapping parts. The same id
-    (default: from the file name) is a new version. Returns one background job per file."""
+    """Upload files (PDF, DOCX, TXT, MD, HTML) or photos (JPEG, PNG, WebP, HEIC…). Each becomes a document: text is
+    split into overlapping parts; a photo is described by a vision model (what it shows and any text in it) and that
+    description is indexed. The same id (default: from the file name) is a new version. One background job per file."""
     if (title or id) and len(files) != 1:
         raise HTTPException(400, "title and id can only be set when uploading a single file")
     limit, jobs = max_upload_bytes(), []
     for f in files:
         name = f.filename or "document.txt"
-        if Path(name).suffix.lower() not in ALLOWED:
-            raise HTTPException(415, f"{name}: unsupported type (allowed: {', '.join(sorted(ALLOWED))})")
+        if Path(name).suffix.lower() not in ACCEPTED:
+            raise HTTPException(415, f"{name}: unsupported type (allowed: {', '.join(sorted(ACCEPTED))})")
         data = await f.read(limit + 1)
         if len(data) > limit:
             raise HTTPException(413, f"{name}: larger than {limit // 2**20} MB")
         slug, doc_title = slugify(id or name), (title or Path(name).stem).strip()[:200]
 
-        def work(data=data, name=name, slug=slug, doc_title=doc_title, wid=ws["id"]):
-            return STATE["docs"].add(wid, slug, extract_text(name, data), doc_title, filename=name)
+        photo = img.is_image(name)
 
-        jobs.append(_submit(ws, "file", {"name": name, "doc": slug, "bytes": len(data)}, work))
+        def work(data=data, name=name, slug=slug, doc_title=doc_title, wid=ws["id"], photo=photo):
+            if photo:
+                return _add_photo(wid, slug, data, doc_title, name)
+            return _add_text(wid, slug, extract_text(name, data), doc_title, filename=name)
+
+        jobs.append(_submit(ws, "photo" if photo else "file", {"name": name, "doc": slug, "bytes": len(data)}, work))
     return {"jobs": jobs}
 
 
@@ -127,7 +152,7 @@ async def upload(files: list[UploadFile] = File(...), title: str | None = Form(N
 def add_text(body: TextDoc, ws: dict = Depends(workspace)):
     """Paste text (a policy, an FAQ, meeting notes…) as a document."""
     slug, title = slugify(body.id or body.title), body.title.strip()
-    work = lambda: STATE["docs"].add(ws["id"], slug, body.text, title, source="text")   # noqa: E731
+    work = lambda: _add_text(ws["id"], slug, body.text, title, source="text")   # noqa: E731
     return {"jobs": [_submit(ws, "text", {"name": title, "doc": slug, "bytes": len(body.text)}, work)]}
 
 
@@ -145,14 +170,14 @@ def add_url(body: UrlDoc, ws: dict = Depends(workspace)):
     def work(wid=ws["id"]):
         final, data, ext = fetch(body.url)
         title = body.title or (page_title(data, host) if ext == ".html" else Path(urlsplit(final).path).name or host)
-        return STATE["docs"].add(wid, slug, extract_text("page" + ext, data), title, source=host, url=final)
+        return _add_text(wid, slug, extract_text("page" + ext, data), title, source=host, url=final)
 
     return {"jobs": [_submit(ws, "url", {"name": body.url, "doc": slug}, work)]}
 
 
 @router.get("/documents")
 def list_documents(ws: dict = Depends(workspace)):
-    docs = STATE["docs"].list(ws["id"])
+    docs = [{**d, "photo": d.get("source") == "photo"} for d in STATE["docs"].list(ws["id"])]
     return {"documents": docs, "count": len(docs), "parts": sum(d["parts"] or 1 for d in docs)}
 
 
@@ -166,11 +191,22 @@ def get_document(doc_id: str, ws: dict = Depends(workspace)):
     history = [{k: h[k] for k in ("at", "action", "version")} for h in changelog.history(STATE["docs"].store.collection, key)]
     return {"id": doc_id, "title": head.get("title") or doc_id, "filename": head.get("filename"), "url": head.get("url"),
             "source": head.get("source"), "version": head.get("version"), "updated_at": head.get("updated_at"),
+            "photo": STATE["images"].path(ws["id"], doc_id) is not None,
             "parts": [{"part": c.get("chunk", 0) + 1, "text": c.get("text")} for c in chunks], "history": history}
+
+
+@router.get("/documents/{doc_id}/image", responses={200: {"content": {"image/jpeg": {}}}})
+def document_image(doc_id: str, ws: dict = Depends(workspace)):
+    """The stored photo of a photo document (JPEG, metadata removed)."""
+    data = STATE["images"].get(ws["id"], doc_id)
+    if data is None:
+        raise HTTPException(404, "this document has no photo")
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.delete("/documents/{doc_id}")
 def delete_document(doc_id: str, ws: dict = Depends(workspace)):
+    STATE["images"].delete(ws["id"], doc_id)
     r = STATE["docs"].delete(ws["id"], doc_id)
     if r["status"] == "not_found":
         raise HTTPException(404, "document not found")
@@ -197,7 +233,7 @@ def clean_answer(text: str | None) -> str | None:
 def _source(h: dict) -> dict:
     return {"n": h["rank"], "document": h["doc_id"].split("/", 1)[-1], "title": h.get("title") or h["doc_id"],
             "part": (h.get("chunk") or 0) + 1, "parts": h.get("n_chunks") or 1, "text": h["text"],
-            "score": round(h["score"], 3)}
+            "score": round(h["score"], 3), "photo": h.get("source") == "photo"}
 
 
 @router.get("/search")
@@ -210,16 +246,30 @@ def search(q: str = Query(..., min_length=1, max_length=2000), k: int = Query(5,
 
 @router.post("/ask", dependencies=[Depends(answer_limit)])
 def ask(body: Question, ws: dict = Depends(workspace)):
-    """Answers from this workspace's documents only, citing them as [n]. If nothing relevant is found, `found` is
-    false and no answer is generated (the language model is not called)."""
+    """Answers from this workspace's documents only, citing them as [n]. Photos among the sources are shown to the
+    model too. You may attach a photo of your own (`image`), e.g. "what does our warranty say about this damage?".
+    If nothing relevant is found, `found` is false and, without an attached photo, the language model is not called."""
     from precisionrag.answer import grounded_answer
     t0 = time.perf_counter()
-    res = STATE["retriever"].search(body.question, mode="hybrid_rerank", k=5, workspace=ws["id"]).to_dict()
+    user_photo, query = None, body.question
+    if body.image:
+        try:
+            user_photo = img.prepare(img.from_data_url(body.image))["model"]
+        except img.ImageError as e:
+            raise HTTPException(400, str(e))
+        query = f"{body.question} {img.brief(user_photo)}".strip()     # what the photo shows becomes search words
+    res = STATE["retriever"].search(query, mode="hybrid_rerank", k=5, workspace=ws["id"]).to_dict()
     sources = [_source(h) for h in res["hits"]]
     found = bool(sources) and (res["params"] or {}).get("answerable", True) is not False
     out = {"question": body.question, "found": found, "sources": sources if found else sources[:3],
-           "search_ms": round(res["timings_ms"].get("total", 0))}
-    if not found:
+           "search_ms": round(res["timings_ms"].get("total", 0)), "with_photo": user_photo is not None}
+    if not found and user_photo is None:
         return {**out, "answer": None, "total_ms": round((time.perf_counter() - t0) * 1000)}
-    a = grounded_answer(body.question, [s["text"] for s in sources])
-    return {**out, "answer": clean_answer(a.get("answer")), "error": a.get("error"), "total_ms": round((time.perf_counter() - t0) * 1000)}
+    used = sources if found else []
+    photos = {s["n"]: img.shrink(b) for s in used if s["photo"] and (b := STATE["images"].get(ws["id"], s["document"]))}
+    if photos or user_photo:
+        a = img.answer_with_images(body.question, [s["text"] for s in used], photos, user_photo)
+    else:
+        a = grounded_answer(body.question, [s["text"] for s in used])
+    return {**out, "answer": clean_answer(a.get("answer")), "error": a.get("error"),
+            "total_ms": round((time.perf_counter() - t0) * 1000)}
