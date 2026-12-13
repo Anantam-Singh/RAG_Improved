@@ -426,6 +426,7 @@ function compareView() {
     "rerank_fixes_order(to #1)": "Reranker moves the correct passage to #1", "rerank_hurts(#1 lost)": "Reranker loses a correct #1", "all_methods_fail(top10)": "Every method fails" };
   return `<div class="page-head"><div><h1>Comparison: Phase 1 vs Phase 2 · ${X.name} index</h1><p>All numbers below are read from <code>results/</code>. Confidence intervals come from a paired bootstrap on the same questions; “n.s.” means the interval includes zero.</p></div></div>
   ${idxBanner(X)}
+  ${improvementsCard(d)}
   <section class="card"><h2>Results summary</h2><p class="sub">The headline measurements for this index.</p>
     <div class="table-wrap"><table><thead><tr><th>Measure</th><th>Result</th></tr></thead>
     <tbody>${summary.map((r) => `<tr><td>${r[0]}</td><td><b>${r[1]}</b></td></tr>`).join("")}</tbody></table></div></section>
@@ -453,6 +454,42 @@ function compareView() {
       <div class="table-wrap"><table><tbody>${Object.entries(caseNames).filter(([k]) => k in cases).map(([k, n]) => `<tr><td>${n}</td><td class="num"><b>${cases[k]}</b></td></tr>`).join("")}</tbody></table></div></div>
   </section>
   ${tagsCard(d, X)}`;
+}
+
+/* version 1.0 measurements: stronger re-ranker, "no answer" detection, int8 vectors */
+function improvementsCard(d) {
+  const im = d.improvements;
+  if (!im) return "";
+  const short = (m) => m.split("/").pop().replace("cross-encoder-", "");
+  const served = { "100k": [d.profiles?.cpu?.reranker, d.profiles?.cpu?.rerank_depth], "500k": [d.profiles?.gpu?.reranker, d.profiles?.gpu?.rerank_depth] };
+  const rr = Object.entries(im.rerankers || {}).map(([ix, rows]) => {
+    const models = [...new Set(rows.map((r) => r.model))], depths = [...new Set(rows.map((r) => r.depth))].sort((a, b) => a - b);
+    const best = Math.max(...rows.map((r) => r["mrr@10"]));
+    return `<div><h3 style="font-size:13px;margin:14px 0 0">${ix} index</h3><div class="table-wrap" style="margin-top:8px"><table>
+      <thead><tr><th>Re-ranker</th>${depths.map((x) => `<th class="num">top ${x}</th>`).join("")}<th class="num">GPU ms / 20</th></tr></thead><tbody>
+      ${models.map((m) => { const r = rows.filter((x) => x.model === m); return `<tr class="${served[ix][0] === m ? "hl" : ""}"><td>${esc(short(m))}${served[ix][0] === m ? ' <span class="chip blue">served</span>' : ""}</td>
+        ${depths.map((x) => { const c = r.find((y) => y.depth === x); return `<td class="num">${c ? (c["mrr@10"] === best ? `<b>${f3(c["mrr@10"])}</b>` : f3(c["mrr@10"])) : "—"}${served[ix][0] === m && served[ix][1] === x ? " ●" : ""}</td>`; }).join("")}
+        <td class="num">${r[0]?.ms_rerank20_gpu != null ? Math.round(r[0].ms_rerank20_gpu) : "—"}</td></tr>`; }).join("")}</tbody></table></div></div>`;
+  }).join("");
+  const ab = im.abstain || {};
+  const abRows = Object.entries(ab).map(([ix, x]) => `<tr><td>${ix} · ${esc(short(x.reranker))}</td><td class="num">${x.threshold}</td>
+    <td class="num"><b>${(x.test.unanswerable_caught * 100).toFixed(1)}%</b> <span class="sub" style="display:inline">of ${x.test.unanswerable_n}</span></td>
+    <td class="num">${(x.test.answerable_refused * 100).toFixed(1)}% <span class="sub" style="display:inline">of ${x.test.answerable_n}</span></td></tr>`).join("");
+  const q = im.quantization, ir8 = im.int8_ir;
+  const qBlock = q?.float32 && q?.int8 ? `<div class="kpis"><div class="kpi"><b>${q.float32.rss_mb.toLocaleString()} → ${q.int8.rss_mb.toLocaleString()} MB</b><span>Qdrant memory, 500k passages (after 300 warm-up searches)</span></div>
+      <div class="kpi"><b>${sgn((q.int8.rss_mb / q.float32.rss_mb - 1) * 100, 0)}%</b><span>memory with int8 vectors in RAM, originals on disk</span></div>
+      ${ir8?.hybrid_rerank ? `<div class="kpi"><b>${f3(ir8.hybrid_rerank.float32)} → ${f3(ir8.hybrid_rerank.int8)}</b><span>Phase 2 MRR@10 on 1,000 test questions ${sigChip(ir8.hybrid_rerank.vs_float32)}</span></div>` : ""}</div>` : "";
+  return `<section class="card"><h2>What changed in version 1.0</h2><p class="sub">Chosen on the 1,000 tuning questions only, then measured once on the frozen test set. Every number is read from <code>results/</code>.</p>
+    <h3 style="font-size:14px;margin:18px 0 0">A stronger re-ranker where the hardware allows it</h3>
+    <p class="sub">MRR@10 on dev_large by re-ranker and how many candidates it reads (● = served). The GPU profile now uses bge-reranker-base on the top 30; the CPU keeps MiniLM because bge needs ~680 ms for 10 passages there.</p>
+    <div class="grid2">${rr}</div>
+    <div class="grid2" style="margin-top:10px">
+      <div><h3 style="font-size:14px;margin:14px 0 0">“Not found” instead of a made-up answer</h3>
+        <p class="sub">If the best re-ranker score is below the threshold, no answer is written and the LLM is not called. Threshold tuned so at most 5% of answerable tuning questions are refused; test results below.</p>
+        <div class="table-wrap"><table><thead><tr><th>Index · re-ranker</th><th class="num">Threshold</th><th class="num">Unanswerable caught</th><th class="num">Answerable refused</th></tr></thead><tbody>${abRows}</tbody></table></div></div>
+      <div><h3 style="font-size:14px;margin:14px 0 0">int8 vectors: less memory, same quality</h3>
+        <p class="sub">Qdrant scalar quantisation on the 500k collection: an int8 copy of each vector stays in RAM for search, the float32 originals move to disk.</p>${qBlock}</div>
+    </div></section>`;
 }
 
 /* ---------- live updates view ---------- */
