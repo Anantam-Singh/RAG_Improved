@@ -92,8 +92,15 @@ class UrlDoc(BaseModel):
     title: str | None = Field(None, max_length=200)
 
 
+class Turn(BaseModel):
+    q: str = Field(..., max_length=2000)
+    a: str | None = Field(None, max_length=6000)
+
+
 class Question(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
+    history: list[Turn] = Field(default_factory=list, max_length=10,
+                                description="earlier turns of this conversation, oldest first: [{q, a}]")
     image: str | None = Field(None, max_length=12_000_000,
                               description="optional photo to ask about, as a data URL (data:image/jpeg;base64,…)")
 
@@ -298,36 +305,118 @@ def search(q: str = Query(..., min_length=1, max_length=2000), k: int = Query(5,
 def ask(body: Question, ws: dict = Depends(workspace)):
     """Answers from this workspace's documents only, citing them as [n]. Photos among the sources are shown to the
     model too. You may attach a photo of your own (`image`), e.g. "what does our warranty say about this damage?".
+    Send the earlier turns as `history` and follow-up questions ("and for managers?") are understood in context.
     If nothing relevant is found, `found` is false and, without an attached photo, the language model is not called."""
-    from precisionrag.answer import grounded_answer
     t0 = time.perf_counter()
-    user_photo, query = None, body.question
+    p = _prepare(body, ws)
+    if p["messages"] is None:
+        return {**p["out"], "answer": None, "total_ms": round((time.perf_counter() - t0) * 1000)}
+    from precisionrag.llm import complete
+    r = complete(p["messages"], max_tokens=700, kind="vision" if p["vision"] else "answer")
+    out = _finish(p, r.get("text"))
+    return {**out, "error": r.get("error"), "total_ms": round((time.perf_counter() - t0) * 1000)}
+
+
+@router.post("/ask/stream", dependencies=[Depends(answer_limit)])
+def ask_stream(body: Question, ws: dict = Depends(workspace)):
+    """Same as /v1/ask, streamed as server-sent events so the answer appears while it is written:
+    `sources` (search done) → `token` pieces of text → `done` (the final answer, cleaned and with checked citations,
+    plus the sources it cites). On failure: an `error` event."""
+    import json
+    from fastapi.responses import StreamingResponse
+    from precisionrag.llm import LLMUnavailable, stream
+
+    def ev(name: str, data) -> str:
+        return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    def run():
+        t0 = time.perf_counter()
+        try:
+            p = _prepare(body, ws)
+        except HTTPException as e:
+            yield ev("error", {"detail": e.detail}); return
+        yield ev("sources", {k: v for k, v in p["out"].items()})
+        if p["messages"] is None:
+            yield ev("done", {**p["out"], "answer": None, "total_ms": round((time.perf_counter() - t0) * 1000)}); return
+        parts: list[str] = []
+        try:
+            for piece in stream(p["messages"], max_tokens=700, kind="vision" if p["vision"] else "answer"):
+                parts.append(piece)
+                yield ev("token", piece)
+        except LLMUnavailable as e:
+            yield ev("error", {"detail": f"The answer could not be written ({e})."}); return
+        except Exception as e:   # the stream broke half-way: keep what was written
+            if not parts:
+                yield ev("error", {"detail": f"The answer could not be written ({type(e).__name__})."}); return
+        yield ev("done", {**_finish(p, "".join(parts)), "total_ms": round((time.perf_counter() - t0) * 1000)})
+
+    return StreamingResponse(run(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+def _prepare(body: Question, ws: dict) -> dict:
+    """Search (with the follow-up rewritten, the user's photo described) and build the model's messages.
+    messages=None means there is nothing to answer from."""
+    from precisionrag.answer import answer_messages, rewrite_query
+    history = [h.model_dump() for h in body.history][-3:]
+    user_photo, query = None, rewrite_query(body.question, history)
+    searched = query
     if body.image:
         try:
             user_photo = img.prepare(img.from_data_url(body.image))["model"]
         except img.ImageError as e:
             raise HTTPException(400, str(e))
-        query = f"{body.question} {img.brief(user_photo)}".strip()     # what the photo shows becomes search words
+        query = f"{query} {img.brief(user_photo)}".strip()     # what the photo shows becomes search words
     res = STATE["retriever"].search(query, mode="hybrid_rerank", k=5, workspace=ws["id"]).to_dict()
-    if user_photo is not None and query != body.question:   # the question alone may match better than question + photo
-        alt = STATE["retriever"].search(body.question, mode="hybrid_rerank", k=5, workspace=ws["id"]).to_dict()
+    if user_photo is not None and query != searched:   # the question alone may match better than question + photo
+        alt = STATE["retriever"].search(searched, mode="hybrid_rerank", k=5, workspace=ws["id"]).to_dict()
         if alt["hits"] and (not res["hits"] or alt["hits"][0]["score"] > res["hits"][0]["score"]):
             res = alt
     sources = [_source(h) for h in res["hits"]]
     found = bool(sources) and (res["params"] or {}).get("answerable", True) is not False
     out = {"question": body.question, "found": found, "sources": sources if found else sources[:3],
-           "search_ms": round(res["timings_ms"].get("total", 0)), "with_photo": user_photo is not None}
+           "search_ms": round(res["timings_ms"].get("total", 0)), "with_photo": user_photo is not None,
+           **({"searched_for": searched} if searched != body.question else {})}
     if not found and user_photo is None:
-        return {**out, "answer": None, "total_ms": round((time.perf_counter() - t0) * 1000)}
+        return {"out": out, "messages": None}
     # with the user's own photo, the closest passages go to the model even below the threshold: it decides from
     # what it sees whether they apply, and must still say when they don't
     used = sources if found else (sources[:3] if user_photo is not None else [])
+    passages = [_context(ws["id"], s) for s in used]
     photos = {s["n"]: img.shrink(b) for s in used if s["photo"] and (b := STATE["images"].get(ws["id"], s["document"]))}
     if photos or user_photo:
-        a = img.answer_with_images(body.question, [s["text"] for s in used], photos, user_photo)
+        messages, vision = img.answer_messages(body.question, passages, photos, user_photo, history), True
     else:
-        a = grounded_answer(body.question, [s["text"] for s in used])
-    answer = clean_answer(a.get("answer"))
-    if not found and used and answer and re.search(r"\[\d+\]", answer):   # the model did use a passage
+        messages, vision = answer_messages(body.question, passages, history), False
+    return {"out": out, "messages": messages, "vision": vision, "used": used, "found": found}
+
+
+def _context(wid: str, s: dict) -> str:
+    """The passage the model reads: the matching part plus its neighbours, so an answer that continues across a
+    part boundary is not cut off. Falls back to the part alone."""
+    if s["photo"] or s["parts"] <= 1 or not hasattr(STATE["docs"], "window"):
+        return s["text"]
+    try:
+        return STATE["docs"].window(wid, s["document"], s["part"] - 1)[:6000] or s["text"]
+    except Exception:
+        return s["text"]
+
+
+CITE = re.compile(r"\[(\d+)\]")
+
+
+def check_citations(answer: str | None, n_sources: int) -> tuple[str | None, list[int]]:
+    """Removes citations that point at no source ([7] with 5 sources) and returns the ones that remain."""
+    if not answer:
+        return answer, []
+    fixed = CITE.sub(lambda m: m.group(0) if 1 <= int(m.group(1)) <= n_sources else "", answer)
+    fixed = re.sub(r"[ \t]+([.,;:])", r"\1", fixed)
+    return fixed, sorted({int(n) for n in CITE.findall(fixed)})
+
+
+def _finish(p: dict, text: str | None) -> dict:
+    out, used = dict(p["out"]), p["used"]
+    answer, cited = check_citations(clean_answer(text), len(used))
+    if not p["found"] and used and cited:   # with the user's photo: the model did use a passage
         out.update(found=True, sources=used)
-    return {**out, "answer": answer, "error": a.get("error"), "total_ms": round((time.perf_counter() - t0) * 1000)}
+    return {**out, "answer": answer, "cited": cited}
