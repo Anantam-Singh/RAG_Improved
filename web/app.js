@@ -42,8 +42,12 @@ const icon = {
   verified: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3l2.4 1.8 3-.2.9 2.9 2.4 1.8-.9 2.9.9 2.9-2.4 1.8-.9 2.9-3-.2L12 21l-2.4-1.8-3 .2-.9-2.9L3.3 14.7l.9-2.9-.9-2.9 2.4-1.8.9-2.9 3 .2z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg>',
 };
 
+const VIEWS = {};   // extra views registered by product.js: name -> async (el) => void
+const apiKey = () => localStorage.getItem("prag-key") || "";
 async function api(path, opts = {}) {
-  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const headers = { ...(opts.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+    ...(apiKey() ? { "X-API-Key": apiKey() } : {}), ...(opts.headers || {}) };
+  const r = await fetch(path, { ...opts, headers });
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(body.detail ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)) : `HTTP ${r.status}`);
   return body;
@@ -93,8 +97,8 @@ function lineChart(series, xs, { hi = null, yFmt = f3, xTitle = "" } = {}) {
     s.points.forEach((p) => { g += `<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="3.2" fill="${s.color}"><title>${esc(s.name)}: ${yFmt(p.y)}</title></circle>`; });
   });
   if (hi) {
-    g += `<circle cx="${X(hi.x)}" cy="${Y(hi.y)}" r="6" fill="#2563eb" stroke="#fff" stroke-width="2"/>`
-      + `<text x="${X(hi.x)}" y="${Y(hi.y) - 10}" text-anchor="middle" style="font-weight:700;fill:#0f172a">${yFmt(hi.y)}</text>`;
+    g += `<circle cx="${X(hi.x)}" cy="${Y(hi.y)}" r="6" fill="var(--accent)" stroke="var(--base)" stroke-width="2"/>`
+      + `<text x="${X(hi.x)}" y="${Y(hi.y) - 10}" text-anchor="middle" style="font-weight:700;fill:var(--ink)">${yFmt(hi.y)}</text>`;
   }
   const legend = series.length > 1 ? `<div class="legend" style="margin-top:6px">${series.map((s) =>
     `<span><i class="swatch" style="background:${s.color}"></i>${esc(s.name)}</span>`).join("")}</div>` : "";
@@ -106,7 +110,7 @@ function timingBar(t) {
   const sum = parts.reduce((a, [k]) => a + t[k], 0) || 1;
   return `<div class="timing">${parts.map(([k, [, c]]) => `<div style="width:${(t[k] / sum) * 100}%;background:${c}" title="${STAGES[k][0]} ${t[k].toFixed(1)} ms"></div>`).join("")}</div>
     <div class="legend">${parts.map(([k, [n, c]]) => `<span><i class="swatch" style="background:${c}"></i>${n} ${t[k] < 1 ? t[k].toFixed(1) : Math.round(t[k])} ms</span>`).join("")}
-    <span><strong style="color:#0f172a">Total ${ms(t.total)}</strong></span></div>`;
+    <span><strong style="color:var(--ink)">Total ${ms(t.total)}</strong></span></div>`;
 }
 
 /* ---------- header / footer ---------- */
@@ -337,7 +341,7 @@ function hitsHtml(res, q, rt) {
   // A cached answer skips the whole pipeline: show how fast it really came back, and label the stored stage timings
   // as the first (uncached) run — otherwise an old, cold-GPU timing looks like the current speed.
   const head = res.cached
-    ? `<p class="sub">${res.hits.length} passages · <b style="color:#047857">served from cache in ${rt != null ? Math.max(1, Math.round(rt)) + " ms" : "a few ms"}</b> — no search was run</p></div></div>
+    ? `<p class="sub">${res.hits.length} passages · <b style="color:var(--leaf)">served from cache in ${rt != null ? Math.max(1, Math.round(rt)) + " ms" : "a few ms"}</b> — no search was run</p></div></div>
        <p class="sub" style="margin-top:10px">Stage timings from the first (uncached) run of this question:</p><div style="opacity:.6">${timingBar(res.timings_ms)}</div>`
     : `<p class="sub">${res.hits.length} passages · fresh search · ${esc(res.index || S.index)} index</p></div></div>${timingBar(res.timings_ms)}`;
   const sugg = !res.params?.topic && res.params?.suggested_topics;
@@ -720,9 +724,22 @@ function tagsCard(d) {
 }
 
 /* ---------- router ---------- */
+const BENCH = ["compare", "dense", "hybrid", "hybrid_rerank", "scale"];
+function moveGlider() {
+  const g = document.getElementById("glider"), on = document.querySelector("#tabs .active");
+  if (!g) return;
+  if (!on) { g.style.opacity = 0; return; }
+  g.style.opacity = 1; g.style.width = on.offsetWidth + "px"; g.style.transform = `translateX(${on.offsetLeft}px)`;
+}
+window.addEventListener("resize", moveGlider);
 async function render() {
-  const view = (location.hash || "#search").slice(1);
-  document.querySelectorAll("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.view === (view === "admin" ? "updates" : view)));
+  const view = (location.hash || "#ask").slice(1);
+  const navView = view === "admin" ? "updates" : BENCH.includes(view) ? "bench" : view;
+  document.querySelectorAll("#tabs [data-view]").forEach((a) => a.classList.toggle("active", a.dataset.view === navView));
+  document.querySelectorAll("#bench-menu a").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
+  moveGlider();
+  $view.classList.remove("view-in"); void $view.offsetWidth; $view.classList.add("view-in");
+  if (VIEWS[view]) return VIEWS[view]($view);
   if (["dense", "hybrid", "hybrid_rerank"].includes(view)) {
     if (!S.dash) { $view.innerHTML = `<div class="loading"><span class="spin"></span>Loading measured results…</div>`; await loadDash(); }
     $view.innerHTML = phaseView(view);
@@ -743,7 +760,7 @@ async function render() {
     const f = document.getElementById("scale-form");
     if (f) f.onsubmit = (e) => { e.preventDefault(); S.scaleQ = document.getElementById("scale-q").value; runScaleLive(); };
     runScaleLive();
-  } else {
+  } else if (view === "search") {
     if (!S.meta) await loadMeta();
     $view.innerHTML = searchView();
     const s = S.search;
@@ -759,8 +776,29 @@ async function render() {
     document.getElementById("fans").onchange = (e) => { s.answer = e.target.checked; runSearch(); };
     document.getElementById("fside").onchange = (e) => { s.side = e.target.checked; runSearch(); };
     runSearch();
+  } else {
+    location.hash = "#ask";
   }
 }
+
+/* benchmarks menu + theme */
+const benchBtn = document.getElementById("bench-btn"), benchMenu = document.getElementById("bench-menu");
+function closeBench() { benchMenu.classList.remove("open"); benchBtn.setAttribute("aria-expanded", "false"); }
+benchBtn.onclick = (e) => {
+  e.stopPropagation();
+  if (benchMenu.classList.contains("open")) return closeBench();
+  const r = benchBtn.getBoundingClientRect();
+  benchMenu.style.top = r.bottom + 10 + "px";
+  benchMenu.style.left = Math.max(12, Math.min(r.left, innerWidth - 280)) + "px";
+  benchMenu.classList.add("open"); benchBtn.setAttribute("aria-expanded", "true");
+};
+document.addEventListener("click", (e) => { if (!benchMenu.contains(e.target)) closeBench(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeBench(); });
+benchMenu.addEventListener("click", closeBench);
+document.getElementById("theme").onclick = () => {
+  const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = t; localStorage.setItem("prag-theme", t);
+};
 
 document.getElementById("refresh").onclick = async () => {
   S.dash = null; S.meta = null;
@@ -768,4 +806,5 @@ document.getElementById("refresh").onclick = async () => {
   render();
 };
 window.addEventListener("hashchange", render);
-loadHealth().then(render);
+document.fonts?.ready.then(moveGlider);
+window.addEventListener("load", () => loadHealth().then(render));
