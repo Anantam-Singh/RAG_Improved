@@ -29,8 +29,9 @@ def env(tmp_path, monkeypatch):
                                                                   "chunks": 1, "text": text, "workspace": wid}
     docs.stats.return_value = {"documents": 2, "parts": 5}
     retr = MagicMock()
+    from precisionrag.insights import QuestionLog
     v1.STATE.update(registry=Registry(tmp_path / "ws.sqlite"), docs=docs, retriever=retr, jobs=Jobs(),
-                    images=ImageStore(tmp_path / "files"))
+                    images=ImageStore(tmp_path / "files"), questions=QuestionLog(tmp_path / "ws.sqlite"))
     for lim in (answer_limit, signup_limit, upload_limit):
         lim.hits.clear()
     yield v1.STATE

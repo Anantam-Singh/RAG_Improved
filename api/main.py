@@ -79,8 +79,9 @@ async def lifespan(app: FastAPI):
     docs_retriever.warmup()
     registry = Registry()
     jobs = Jobs(path=os.getenv("JOBS_DB") or registry.path)      # job status shared by every API process
+    from precisionrag.insights import QuestionLog
     v1.STATE.update(registry=registry, docs=WorkspaceDocs(docs_store), retriever=docs_retriever, jobs=jobs,
-                    images=ImageStore())
+                    images=ImageStore(), questions=QuestionLog(os.getenv("QUESTIONS_DB") or registry.path))
     # MS MARCO benchmark indexes, only if they have been built (scripts/build_index.py)
     state["retrievers"] = {}
     for name, coll in INDEXES.items():

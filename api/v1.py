@@ -154,6 +154,8 @@ def delete_workspace(ws: dict = Depends(admin)):
     """Deletes the workspace, every document and photo in it, its members, invitations and key."""
     STATE["docs"].delete_all(ws["id"])
     STATE["images"].delete_all(ws["id"])
+    if STATE.get("questions"):
+        STATE["questions"].forget_workspace(ws["id"])
     STATE["registry"].delete(ws["id"])
     return {"status": "deleted", "id": ws["id"]}
 
@@ -324,19 +326,19 @@ def ask(body: Question, ws: dict = Depends(workspace)):
     ms = lambda: round((time.perf_counter() - t0) * 1000)   # noqa: E731
     key = _cache_key(body, ws)
     if key and (hit := _cache_get(key)):
-        return {**hit, "cached": True, "total_ms": ms()}
+        return {**hit, "cached": True, "id": _log(ws, body, hit, ms(), cached=True), "total_ms": ms()}
     p = _prepare(body, ws)
     if p["messages"] is None:
         out = {**p["out"], "answer": None, "follow_ups": []}
         _cache_put(key, out)
-        return {**out, "total_ms": ms()}
+        return {**out, "id": _log(ws, body, out, ms()), "total_ms": ms()}
     from precisionrag.llm import complete
     r = complete(p["messages"], max_tokens=700, kind="vision" if p["vision"] else "answer")
     out = _finish(p, r.get("text"))
     out["follow_ups"] = _follow_ups(body, p, out) if body.follow_ups else []
     if not r.get("error"):
         _cache_put(key, out)
-    return {**out, "error": r.get("error"), "total_ms": ms()}
+    return {**out, "error": r.get("error"), "id": _log(ws, body, out, ms()), "total_ms": ms()}
 
 
 @router.post("/ask/stream", dependencies=[Depends(answer_limit)])
@@ -358,7 +360,8 @@ def ask_stream(body: Question, ws: dict = Depends(workspace)):
             yield ev("sources", {k: v for k, v in hit.items() if k not in ("answer", "cited", "follow_ups")})
             if hit.get("answer"):
                 yield ev("token", hit["answer"])
-            yield ev("done", {**hit, "cached": True, "total_ms": round((time.perf_counter() - t0) * 1000)})
+            t = round((time.perf_counter() - t0) * 1000)
+            yield ev("done", {**hit, "cached": True, "id": _log(ws, body, hit, t, cached=True), "total_ms": t})
             if body.follow_ups:
                 yield ev("follow_ups", hit.get("follow_ups") or [])
             return
@@ -369,7 +372,8 @@ def ask_stream(body: Question, ws: dict = Depends(workspace)):
         yield ev("sources", {k: v for k, v in p["out"].items()})
         if p["messages"] is None:
             _cache_put(key, {**p["out"], "answer": None, "follow_ups": []})
-            yield ev("done", {**p["out"], "answer": None, "total_ms": round((time.perf_counter() - t0) * 1000)}); return
+            t = round((time.perf_counter() - t0) * 1000)
+            yield ev("done", {**p["out"], "answer": None, "id": _log(ws, body, p["out"], t), "total_ms": t}); return
         parts: list[str] = []
         broken = False
         try:
@@ -383,7 +387,8 @@ def ask_stream(body: Question, ws: dict = Depends(workspace)):
                 yield ev("error", {"detail": f"The answer could not be written ({type(e).__name__})."}); return
             broken = True
         out = _finish(p, "".join(parts))
-        yield ev("done", {**out, "total_ms": round((time.perf_counter() - t0) * 1000)})
+        t = round((time.perf_counter() - t0) * 1000)
+        yield ev("done", {**out, "id": _log(ws, body, out, t), "total_ms": t})
         out["follow_ups"] = _follow_ups(body, p, out) if body.follow_ups else []
         if body.follow_ups:   # after the answer, so it never delays it
             yield ev("follow_ups", out["follow_ups"])
@@ -392,6 +397,43 @@ def ask_stream(body: Question, ws: dict = Depends(workspace)):
 
     return StreamingResponse(run(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+def _log(ws: dict, body: Question, out: dict, ms: int, cached: bool = False) -> str | None:
+    """Records the question for the workspace's insights; returns its id (used to give feedback)."""
+    log = STATE.get("questions")
+    if not log:
+        return None
+    try:
+        user = ws.get("user") or {}
+        return log.record(ws["id"], user.get("id") if isinstance(user, dict) else None, body.question,
+                          bool(out.get("found")), len(out.get("cited") or []), ms, cached)
+    except Exception:      # insights must never break answering
+        return None
+
+
+class Feedback(BaseModel):
+    helpful: bool
+    comment: str | None = Field(None, max_length=1000)
+
+
+@router.post("/answers/{qid}/feedback")
+def feedback(qid: str, body: Feedback, ws: dict = Depends(workspace)):
+    """Mark an answer as helpful or not (with an optional comment). Admins see this in /v1/insights."""
+    log = STATE.get("questions")
+    if not log or not log.feedback(ws["id"], qid, body.helpful, body.comment):
+        raise HTTPException(404, "unknown answer")
+    return {"status": "saved"}
+
+
+@router.get("/insights")
+def insights(days: int = Query(30, ge=1, le=365), ws: dict = Depends(admin)):
+    """For admins: questions asked, how often the documents answered, unanswered questions (what to document
+    next), and answers marked as not helpful."""
+    log = STATE.get("questions")
+    if not log:
+        raise HTTPException(503, "insights are turned off on this server")
+    return log.summary(ws["id"], days)
 
 
 # ---- answer cache: the same question in a workspace whose documents have not changed gets the same answer
