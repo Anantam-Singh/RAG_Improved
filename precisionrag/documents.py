@@ -11,7 +11,8 @@ import re
 from html.parser import HTMLParser
 from pathlib import Path
 
-ALLOWED = {".pdf", ".docx", ".txt", ".md", ".markdown", ".html", ".htm"}
+ALLOWED = {".pdf", ".docx", ".txt", ".md", ".markdown", ".html", ".htm", ".csv", ".tsv", ".xlsx", ".pptx"}
+MAX_ROWS = 20_000            # per spreadsheet: a bigger table belongs in a database, not a document index
 
 
 class UnsupportedFile(ValueError):
@@ -52,6 +53,79 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def _rows_text(rows: list[list[str]], title: str = "") -> str:
+    """A table as one line per row, each value labelled with its column ("Plan: Pro; Price: 49"), so any chunk of
+    rows still says what each number means. The first non-empty row is taken as the header."""
+    rows = [[str(c).strip() if c is not None else "" for c in r] for r in rows]
+    rows = [r for r in rows if any(r)]
+    if not rows:
+        return ""
+    head, out = rows[0], [title] if title else []
+    names = [h or f"Column {i + 1}" for i, h in enumerate(head)]
+    for r in rows[1:MAX_ROWS + 1]:
+        cells = [f"{names[i] if i < len(names) else f'Column {i + 1}'}: {v}" for i, v in enumerate(r) if v]
+        if cells:
+            out.append("; ".join(cells) + ".")
+    if len(rows) - 1 > MAX_ROWS:
+        out.append(f"(only the first {MAX_ROWS} rows are included)")
+    return "\n".join(out)
+
+
+def _csv(text: str, delimiter: str | None) -> str:
+    import csv
+    if delimiter is None:
+        try:
+            delimiter = csv.Sniffer().sniff(text[:5000], delimiters=",;\t|").delimiter
+        except csv.Error:
+            delimiter = ","
+    return _rows_text(list(csv.reader(io.StringIO(text), delimiter=delimiter)))
+
+
+def _xlsx(data: bytes) -> str:
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)   # values, not formulas
+    parts = []
+    for ws in wb.worksheets:
+        rows = [list(r) for _, r in zip(range(MAX_ROWS + 1), ws.iter_rows(values_only=True))]
+        if t := _rows_text(rows, f"Sheet: {ws.title}"):
+            parts.append(t)
+    wb.close()
+    return "\n\n".join(parts)
+
+
+def _pptx(data: bytes) -> str:
+    from pptx import Presentation
+    deck, parts = Presentation(io.BytesIO(data)), []
+    for n, slide in enumerate(deck.slides, 1):
+        lines = []
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                lines += [p.text for p in shape.text_frame.paragraphs if p.text.strip()]
+            elif getattr(shape, "has_table", False) and shape.has_table:
+                lines.append(_rows_text([[c.text for c in r.cells] for r in shape.table.rows]))
+        if slide.has_notes_slide and (notes := slide.notes_slide.notes_text_frame.text.strip()):
+            lines.append(f"Speaker notes: {notes}")
+        if lines:
+            parts.append(f"Slide {n}: " + "\n".join(lines))
+    return "\n\n".join(parts)
+
+
+def _docx(data: bytes) -> str:
+    """Paragraphs and tables in document order (tables used to be dropped)."""
+    from docx import Document
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+    doc, parts = Document(io.BytesIO(data)), []
+    for el in doc.element.body.iterchildren():
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            parts.append(Paragraph(el, doc).text)
+        elif tag == "tbl":
+            t = Table(el, doc)
+            parts.append(_rows_text([[c.text for c in r.cells] for r in t.rows]))
+    return "\n\n".join(parts)
+
+
 def extract_text(filename: str, data: bytes) -> str:
     """File bytes → plain text with paragraph breaks kept as newlines."""
     ext = Path(filename).suffix.lower()
@@ -62,9 +136,13 @@ def extract_text(filename: str, data: bytes) -> str:
         reader = PdfReader(io.BytesIO(data))
         text = "\n\n".join((page.extract_text() or "") for page in reader.pages)
     elif ext == ".docx":
-        from docx import Document
-        doc = Document(io.BytesIO(data))
-        text = "\n\n".join(p.text for p in doc.paragraphs)
+        text = _docx(data)
+    elif ext in (".csv", ".tsv"):
+        text = _csv(_decode(data), "\t" if ext == ".tsv" else None)
+    elif ext == ".xlsx":
+        text = _xlsx(data)
+    elif ext == ".pptx":
+        text = _pptx(data)
     elif ext in (".html", ".htm"):
         parser = _HTMLText()
         parser.feed(_decode(data))
