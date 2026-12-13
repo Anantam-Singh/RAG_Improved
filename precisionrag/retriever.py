@@ -162,7 +162,8 @@ class Retriever:
             params = {"fusion": fusion, "weights": weights, "prefetch": prefetch, "rrf_k": r["rrf_k"],
                       **({"rerank_depth": depth} if rerank else {})}
             if rerank:   # "no relevant passage" signal: the best reranker score vs the profile's tuned threshold
-                params.update(answerable_check(hits, self.profile.get("abstain_below")))
+                thr = self.profile.get("abstain_below_docs" if corpus == "internal" else "abstain_below")
+                params.update(answerable_check(hits, thr if thr is not None else self.profile.get("abstain_below")))
 
         t["total"] = time.perf_counter() - t0
         params.update({"k": k, "category": category, "source": source, "topic": topic, "source_type": source_type,
