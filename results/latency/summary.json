@@ -1,0 +1,120 @@
+{
+  "meta": {
+    "timestamp": "2026-12-13T18:46:25+00:00",
+    "git_commit": "b457bca",
+    "config_fingerprint": "caee76c544",
+    "profile": "gpu",
+    "device": "cuda",
+    "hardware": {
+      "platform": "Windows-11-10.0.26300-SP0",
+      "python": "3.13.14",
+      "cpu_threads": 20,
+      "ram_gb": 15.7,
+      "torch_threads": 14,
+      "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU"
+    },
+    "index_points": 100005,
+    "index": "100k",
+    "serving": {
+      "device": "cuda",
+      "profile": "gpu",
+      "rerank_depth": 30
+    },
+    "api": "http://127.0.0.1:8765",
+    "cache": "off"
+  },
+  "data": {
+    "dense": {
+      "n": 100,
+      "p50_ms": 31.2,
+      "p95_ms": 44.2,
+      "p99_ms": 46.4,
+      "max_ms": 46.6,
+      "mean_ms": 31.7,
+      "pass_p95_lt_300": true,
+      "warmup_ms": [
+        24.0,
+        46.8,
+        46.6,
+        30.8,
+        31.5
+      ],
+      "median_stage_ms": {
+        "embed_dense": 13.89,
+        "qdrant": 15.12,
+        "total": 29.11
+      }
+    },
+    "hybrid": {
+      "n": 100,
+      "p50_ms": 32.1,
+      "p95_ms": 47.3,
+      "p99_ms": 48.1,
+      "max_ms": 48.1,
+      "mean_ms": 34.7,
+      "pass_p95_lt_300": true,
+      "warmup_ms": [
+        22.0,
+        32.2,
+        32.5,
+        46.3,
+        32.2
+      ],
+      "median_stage_ms": {
+        "embed_dense": 13.79,
+        "embed_bm25": 0.06,
+        "qdrant": 16.23,
+        "fusion": 0.06,
+        "total": 30.04
+      }
+    },
+    "hybrid_rerank": {
+      "n": 100,
+      "p50_ms": 115.9,
+      "p95_ms": 134.6,
+      "p99_ms": 141.4,
+      "max_ms": 141.6,
+      "mean_ms": 115.3,
+      "pass_p95_lt_300": true,
+      "warmup_ms": [
+        424.5,
+        112.9,
+        128.2,
+        121.5,
+        107.9
+      ],
+      "median_stage_ms": {
+        "embed_dense": 9.15,
+        "embed_bm25": 0.06,
+        "qdrant": 22.1,
+        "fusion": 0.05,
+        "rerank": 82.61,
+        "total": 112.41
+      }
+    },
+    "hybrid_rerank+filter": {
+      "n": 100,
+      "p50_ms": 119.0,
+      "p95_ms": 135.2,
+      "p99_ms": 142.6,
+      "max_ms": 143.8,
+      "mean_ms": 117.7,
+      "pass_p95_lt_300": true,
+      "warmup_ms": [
+        114.8,
+        90.8,
+        110.7,
+        127.6,
+        113.2
+      ],
+      "median_stage_ms": {
+        "embed_dense": 9.19,
+        "embed_bm25": 0.06,
+        "qdrant": 21.87,
+        "fusion": 0.05,
+        "rerank": 83.59,
+        "total": 116.75
+      }
+    }
+  }
+}
