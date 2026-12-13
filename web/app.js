@@ -577,6 +577,10 @@ function nextHtml(m, idx) {
   if (!m.followUps) return m.waitingNext ? `<div class="next loading" aria-hidden="true"><i></i><i></i><i></i></div>` : `<div class="next"></div>`;
   return `<div class="next">${m.followUps.map((q) => `<button type="button" class="glass rim" data-next="${esc(q)}">${I.send}<span>${esc(q)}</span></button>`).join("")}</div>`;
 }
+function swapNext(slot) {
+  const box = document.querySelector(`.msg-a[data-i="${slot}"] .next`);
+  if (box) { box.outerHTML = nextHtml(S.chat[slot], slot); wireNext(); }
+}
 function wireNext() { document.querySelectorAll("[data-next]").forEach((b) => b.onclick = () => ask(b.dataset.next)); }
 
 function rateHtml(m, idx) {
@@ -619,7 +623,7 @@ function messageHtml(m, idx, animate) {
   const srcs = used.map(card).join("");
   const more = rest.length ? `<details class="more"><summary>${rest.length} other passage${rest.length === 1 ? "" : "s"} searched</summary><div class="sources">${rest.map(card).join("")}</div></details>` : "";
   const nc = citedIn(m.answer).size || (m.sources || []).length;
-  const head = `<div class="who"><span class="logo-mark"></span>${m.partial ? `Partly answered: the documents don't say exactly` : m.found ? `Answered from ${nc} passage${nc === 1 ? "" : "s"}` : "Searched your documents"}${m.ms ? ` · ${(m.ms / 1000).toFixed(1)} s` : ""}</div>${asked}`;
+  const head = `<div class="who"><span class="logo-mark"></span>${m.found ? `Answered from ${nc} passage${nc === 1 ? "" : "s"}` : "Searched your documents"}${m.ms ? ` · ${(m.ms / 1000).toFixed(1)} s` : ""}</div>${asked}`;
   if (!m.found && m.answer) {        // a photo was attached and nothing in the documents matched
     return `<div class="msg-a" data-i="${idx}">${head}<div class="answer">${renderAnswer(m.answer, animate)}</div>
       <p class="hint" style="margin:10px 0 0">Nothing in your documents matched, so this answer is about your photo only.</p>
@@ -772,11 +776,11 @@ async function ask(q, photo = null) {
       } else if (name === "token") {
         text += d; if (!raf) raf = requestAnimationFrame(paintText);
       } else if (name === "done") {
-        S.chat[slot] = { role: "a", id: d.id, found: d.found, answer: d.answer, sources: d.sources, searchedFor: d.searched_for, declined: d.declined, partial: d.partial, ms: performance.now() - t0, waitingNext: !!(d.found || d.declined) };
+        S.chat[slot] = { role: "a", id: d.id, found: d.found, answer: d.answer, sources: d.sources, searchedFor: d.searched_for, declined: d.declined, ms: performance.now() - t0, waitingNext: !!(d.found || d.declined) };
         cancelAnimationFrame(raf); raf = 0; paintThread(false);          // the finished answer now; suggestions follow
       } else if (name === "follow_ups") {
         S.chat[slot] = { ...S.chat[slot], followUps: d, waitingNext: false };
-        if (d?.length) { saveChat(); const box = document.querySelector(`.msg-a[data-i="${slot}"] .next`); if (box) { box.outerHTML = nextHtml(S.chat[slot], slot); wireNext(); } }
+        saveChat(); swapNext(slot);       // also when empty: the loading placeholders must go
       } else if (name === "error") {
         const cur = S.chat[slot];
         S.chat[slot] = !cur.sources ? { role: "a", error: d.detail }                       // the search itself failed
@@ -784,6 +788,7 @@ async function ask(q, photo = null) {
       }
     });
     if (S.chat[slot].streaming || S.chat[slot].pending) S.chat[slot] = { role: "a", error: "The connection closed before the answer was finished. Try again." };
+    else if (S.chat[slot].waitingNext) { S.chat[slot] = { ...S.chat[slot], waitingNext: false, followUps: [] }; swapNext(slot); }   // no suggestions came
   } catch (e) {
     if (e.message === "signed out") return;
     S.chat[slot] = { role: "a", error: e.message };
