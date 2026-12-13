@@ -23,6 +23,15 @@ SYSTEM_CHAT = ("You are a company's knowledge assistant. Answer using ONLY the n
 NO_PASSAGE = ("No relevant passage found: the best match scores below the reranker's confidence threshold, so no "
               "answer is generated.")
 
+REFUSAL = "The retrieved passages do not contain the answer."
+
+
+def is_refusal(text: str | None) -> bool:
+    """The model's fixed 'not in the passages' reply (possibly with small variations in punctuation)."""
+    t = re.sub(r"[^a-z ]", "", (text or "").lower()).strip()
+    return t.startswith("the retrieved passages do not contain the answer") and len(t) < 90
+
+
 REWRITE = ("Rewrite the user's LAST question as one standalone search query, using the conversation to resolve words "
            "like 'it', 'that', 'they' or 'what about…'. Keep names, numbers and terms exactly. If the question already "
            "stands alone, repeat it unchanged. Output only the query, no quotes, no explanation.")
@@ -68,3 +77,25 @@ def rewrite_query(question: str, history: list[dict] | None) -> str:
     lines = (r.get("text") or "").strip().strip('"').splitlines()
     q = lines[0].strip().strip('"') if lines else ""
     return q if 2 <= len(q) <= 400 else question
+
+
+FOLLOW_UPS = ("Suggest up to 3 short follow-up questions the user might ask next. Each must be answerable from the "
+              "passages below, must not repeat the question already asked, and must be at most 12 words. Write one "
+              "question per line, nothing else: no numbering, no quotes.")
+
+
+def suggest_follow_ups(question: str, answer: str | None, passages: list[str], n: int = 3) -> list[str]:
+    """Next questions the documents can answer, so the user can keep exploring with one click. [] if unavailable."""
+    if not passages:
+        return []
+    ctx = "\n\n".join(f"[{i}] {p[:1500]}" for i, p in enumerate(passages[:5], 1))
+    r = llm.complete([{"role": "system", "content": FOLLOW_UPS},
+                      {"role": "user", "content": f"Passages:\n{ctx}\n\nQuestion asked: {question}\n"
+                                                  f"Answer given: {(answer or '')[:800]}"}], max_tokens=120)
+    seen, out = {question.strip().lower().rstrip("?")}, []
+    for line in (r.get("text") or "").splitlines():
+        q = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip().strip('"')
+        if 8 <= len(q) <= 120 and q.lower().rstrip("?") not in seen:
+            seen.add(q.lower().rstrip("?"))
+            out.append(q if q.endswith("?") else q + "?")
+    return out[:n]

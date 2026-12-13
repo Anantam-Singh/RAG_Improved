@@ -101,6 +101,7 @@ class Question(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
     history: list[Turn] = Field(default_factory=list, max_length=10,
                                 description="earlier turns of this conversation, oldest first: [{q, a}]")
+    follow_ups: bool = Field(True, description="also suggest up to 3 next questions the documents can answer")
     image: str | None = Field(None, max_length=12_000_000,
                               description="optional photo to ask about, as a data URL (data:image/jpeg;base64,…)")
 
@@ -314,6 +315,7 @@ def ask(body: Question, ws: dict = Depends(workspace)):
     from precisionrag.llm import complete
     r = complete(p["messages"], max_tokens=700, kind="vision" if p["vision"] else "answer")
     out = _finish(p, r.get("text"))
+    out["follow_ups"] = _follow_ups(body, p, out) if body.follow_ups else []
     return {**out, "error": r.get("error"), "total_ms": round((time.perf_counter() - t0) * 1000)}
 
 
@@ -348,7 +350,10 @@ def ask_stream(body: Question, ws: dict = Depends(workspace)):
         except Exception as e:   # the stream broke half-way: keep what was written
             if not parts:
                 yield ev("error", {"detail": f"The answer could not be written ({type(e).__name__})."}); return
-        yield ev("done", {**_finish(p, "".join(parts)), "total_ms": round((time.perf_counter() - t0) * 1000)})
+        out = _finish(p, "".join(parts))
+        yield ev("done", {**out, "total_ms": round((time.perf_counter() - t0) * 1000)})
+        if body.follow_ups:   # after the answer, so it never delays it
+            yield ev("follow_ups", _follow_ups(body, p, out))
 
     return StreamingResponse(run(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
@@ -388,7 +393,17 @@ def _prepare(body: Question, ws: dict) -> dict:
         messages, vision = img.answer_messages(body.question, passages, photos, user_photo, history), True
     else:
         messages, vision = answer_messages(body.question, passages, history), False
-    return {"out": out, "messages": messages, "vision": vision, "used": used, "found": found}
+    return {"out": out, "messages": messages, "vision": vision, "used": used, "found": found, "passages": passages}
+
+
+def _follow_ups(body: Question, p: dict, out: dict) -> list[str]:
+    from precisionrag.answer import suggest_follow_ups
+    if not (out.get("found") or out.get("declined")) or not p.get("passages"):
+        return []
+    try:
+        return suggest_follow_ups(body.question, out["answer"], p["passages"])
+    except Exception:
+        return []
 
 
 def _context(wid: str, s: dict) -> str:
@@ -415,8 +430,11 @@ def check_citations(answer: str | None, n_sources: int) -> tuple[str | None, lis
 
 
 def _finish(p: dict, text: str | None) -> dict:
+    from precisionrag.answer import is_refusal
     out, used = dict(p["out"]), p["used"]
     answer, cited = check_citations(clean_answer(text), len(used))
+    if is_refusal(answer):   # the model read the passages and found no answer: same as "not found"
+        return {**out, "found": False, "sources": used[:3], "answer": None, "cited": [], "declined": True}
     if not p["found"] and used and cited:   # with the user's photo: the model did use a passage
         out.update(found=True, sources=used)
     return {**out, "answer": answer, "cited": cited}

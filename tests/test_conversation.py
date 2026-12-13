@@ -17,7 +17,7 @@ def test_follow_up_is_rewritten_with_the_conversation():
     history = [{"q": "What is the hotel limit in Paris?", "a": "Up to 180 euros a night [1]."}]
     with patch("precisionrag.llm.complete", side_effect=[{"text": "hotel limit for managers in Paris"},
                                                          {"text": "Managers get 220 euros [1]."}]) as c:
-        r = client.post("/v1/ask", headers=h, json={"question": "and for managers?", "history": history}).json()
+        r = client.post("/v1/ask", headers=h, json={"question": "and for managers?", "history": history, "follow_ups": False}).json()
     assert v1.STATE["retriever"].search.call_args.args[0] == "hotel limit for managers in Paris"
     assert r["searched_for"] == "hotel limit for managers in Paris" and r["answer"] == "Managers get 220 euros [1]."
     msgs = c.call_args.args[0]
@@ -45,7 +45,7 @@ def test_streamed_answer():
     v1.STATE["retriever"].search.return_value.to_dict.return_value = {
         "hits": [HIT], "params": {"answerable": True}, "timings_ms": {"total": 30}}
     with patch("precisionrag.llm.stream", return_value=iter(["Up to ", "180 euros [1]", " [9]."])):
-        body = client.post("/v1/ask/stream", headers=h, json={"question": "hotel limit?"}).text
+        body = client.post("/v1/ask/stream", headers=h, json={"question": "hotel limit?", "follow_ups": False}).text
     events = [(b.split("\n")[0][7:], json.loads(b.split("\n")[1][6:])) for b in body.strip().split("\n\n")]
     names = [e for e, _ in events]
     assert names == ["sources", "token", "token", "token", "done"]
@@ -88,3 +88,37 @@ def test_stream_hides_model_reasoning(monkeypatch):
     assert "".join(llm.stream([{"role": "user", "content": "q"}])) == "The answer [1]."
     monkeypatch.setattr(groq, "Groq", Fake(["The ", "answer."]))
     assert "".join(llm.stream([{"role": "user", "content": "q"}])) == "The answer."
+
+
+def test_follow_up_suggestions():
+    with patch("precisionrag.llm.complete", return_value={"text": "1. What about managers?\n- What about managers\n\"Is breakfast included\"\nhotel limit?\nok"}):
+        out = answer.suggest_follow_ups("hotel limit?", "180 euros [1].", ["Hotels up to 180 euros."])
+    assert out == ["What about managers?", "Is breakfast included?"]      # numbered, duplicate, asked, too short removed
+    assert answer.suggest_follow_ups("q", "a", []) == []
+
+
+def test_ask_returns_follow_ups_and_stream_sends_them_last():
+    _, h = new_ws()
+    v1.STATE["retriever"].search.return_value.to_dict.return_value = {
+        "hits": [HIT], "params": {"answerable": True}, "timings_ms": {"total": 30}}
+    with patch("precisionrag.llm.complete", side_effect=[{"text": "Up to 180 euros [1]."}, {"text": "Is breakfast included?"}]):
+        r = client.post("/v1/ask", headers=h, json={"question": "hotel limit?"}).json()
+    assert r["follow_ups"] == ["Is breakfast included?"]
+    with patch("precisionrag.llm.complete", return_value={"text": "Up to 180 euros [1]."}) as c:
+        r = client.post("/v1/ask", headers=h, json={"question": "hotel limit?", "follow_ups": False}).json()
+    assert r["follow_ups"] == [] and c.call_count == 1
+    with patch("precisionrag.llm.stream", return_value=iter(["Up to 180 euros [1]."])), \
+         patch("precisionrag.llm.complete", return_value={"text": "Is breakfast included?"}):
+        body = client.post("/v1/ask/stream", headers=h, json={"question": "hotel limit?"}).text
+    assert body.strip().split("\n\n")[-1] == 'event: follow_ups\ndata: ["Is breakfast included?"]'
+
+
+def test_model_refusal_counts_as_not_found_but_still_suggests():
+    _, h = new_ws()
+    v1.STATE["retriever"].search.return_value.to_dict.return_value = {
+        "hits": [HIT, {**HIT, "rank": 2}], "params": {"answerable": True}, "timings_ms": {"total": 30}}
+    with patch("precisionrag.llm.complete", side_effect=[{"text": "The retrieved passages do not contain the answer."},
+                                                         {"text": "What is the hotel limit?"}]):
+        r = client.post("/v1/ask", headers=h, json={"question": "parking at the office?"}).json()
+    assert r["found"] is False and r["answer"] is None and r["declined"] and r["follow_ups"] == ["What is the hotel limit?"]
+    assert answer.is_refusal("The retrieved passages do not contain the answer") and not answer.is_refusal("Refunds take 5 days [1].")

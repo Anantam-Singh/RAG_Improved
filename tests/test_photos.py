@@ -107,7 +107,7 @@ def test_answers_look_at_photo_sources():
     v1.STATE["retriever"].search.return_value.to_dict.return_value = {
         "hits": [PHOTO_HIT], "params": {"answerable": True}, "timings_ms": {"total": 30}}
     with patch("precisionrag.llm.complete", return_value={"text": "The box is crushed [1]."}) as a:
-        r = client.post("/v1/ask", headers=h, json={"question": "what state was the parcel in?"}).json()
+        r = client.post("/v1/ask", headers=h, json={"question": "what state was the parcel in?", "follow_ups": False}).json()
     assert r["answer"] == "The box is crushed [1]." and r["sources"][0]["photo"] and a.call_args.kwargs["kind"] == "vision"
     labels = [p["text"] for p in a.call_args.args[0][-1]["content"] if p["type"] == "text"]
     assert "Photo for passage [1]:" in labels                  # photo of passage [1] was attached
