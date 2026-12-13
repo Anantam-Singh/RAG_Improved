@@ -144,7 +144,8 @@ const toggleTheme = () => setTheme(document.documentElement.dataset.theme === "d
 
 /* ------------------------------------------------------------------ router */
 const APP_PAGES = ["ask", "library", "insights", "settings", "account", "new"];
-const routes = { "": landing, signup: () => signupPage(), login: loginPage, start: () => signupPage(), signin: loginPage, join: joinPage };
+const routes = { "": landing, signup: () => signupPage(), login: loginPage, start: () => signupPage(), signin: loginPage, join: joinPage,
+  forgot: forgotPage, reset: resetPage };
 APP_PAGES.forEach((p) => { routes[p] = () => app(p); });
 function go(path) { location.hash = "#/" + path; }
 async function render() {
@@ -331,12 +332,13 @@ async function signupPage(invite) {
 
 async function loginPage() {
   if (store.session) return go("ask");
+  const cfg = await config();
   $root.innerHTML = authCard(`
     <h1>Welcome back</h1><p>Sign in to your workspaces.</p>
     <form id="f"><label class="field">Email<input class="input" name="email" type="email" required autocomplete="email"></label>
       ${pwField("Password", "password", "current-password")}
       <button class="btn lg" type="submit">Sign in</button>
-      <span class="hint">New here? <a href="#/signup">Create an account</a>. Forgot your password? Contact the administrator of this server.</span></form>`);
+      <span class="hint">New here? <a href="#/signup">Create an account</a>. ${cfg.password_reset ? `<a href="#/forgot">Forgot your password?</a>` : "Forgot your password? Contact the administrator of this server."}</span></form>`);
   const f = document.getElementById("f");
   wirePeek(f);
   f.elements.email.focus();
@@ -349,6 +351,41 @@ async function loginPage() {
         if (invite) { sessionStorage.removeItem("prag-invite"); store.session = r.token; return go(`join/${invite}`); }
         signedIn(r);
       } catch (err) { toast(err.message, "bad"); f.elements.password.select(); }
+    });
+  };
+}
+
+async function forgotPage() {
+  $root.innerHTML = authCard(`<h1>Reset your password</h1><p>Enter your account's email. We'll send a link to choose a new password.</p>
+    <form id="f"><label class="field">Email<input class="input" name="email" type="email" required autocomplete="email"></label>
+      <button class="btn lg" type="submit">Send reset link</button><span class="hint"><a href="#/login">Back to sign in</a></span></form>`);
+  const f = document.getElementById("f");
+  f.elements.email.focus();
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    busy(f.querySelector("button"), "Sending…", async () => {
+      try {
+        const r = await api("/v1/auth/forgot", { method: "POST", noAuthRedirect: true, body: JSON.stringify({ email: f.elements.email.value }) });
+        $root.querySelector(".auth-card").innerHTML = `${logo()}<h1>Check your email</h1><p>${esc(r.status)} The link works for one hour.</p><a class="btn" href="#/login">Back to sign in</a>`;
+      } catch (err) { toast(err.message, "bad"); }
+    });
+  };
+}
+
+async function resetPage(token) {
+  if (!token) return go("forgot");
+  $root.innerHTML = authCard(`<h1>Choose a new password</h1><p>You'll be signed out on your other devices.</p>
+    <form id="f">${pwField('New password <span class="hint">at least 8 characters</span>')}<button class="btn lg" type="submit">Save and sign in</button></form>`);
+  const f = document.getElementById("f");
+  wirePeek(f); f.elements.password.focus();
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    busy(f.querySelector("button"), "Saving…", async () => {
+      try {
+        const r = await api("/v1/auth/reset", { method: "POST", noAuthRedirect: true, body: JSON.stringify({ token, password: f.elements.password.value }) });
+        history.replaceState(null, "", location.pathname);       // the token must not stay in the address bar
+        signedIn(r); toast("Password changed. You're signed in.", "good");
+      } catch (err) { toast(err.message, "bad"); }
     });
   };
 }
