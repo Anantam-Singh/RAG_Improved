@@ -50,3 +50,24 @@ def test_docx_tables_are_no_longer_dropped():
 
 def test_new_types_are_accepted():
     assert {".csv", ".tsv", ".xlsx", ".pptx"} <= ALLOWED
+
+
+def _scan_pdf(pages=2):
+    from PIL import Image
+    ims = [Image.new("RGB", (600, 800), (255, 255, 255)) for _ in range(pages)]
+    b = io.BytesIO(); ims[0].save(b, "PDF", save_all=True, append_images=ims[1:]); return b.getvalue()
+
+
+def test_scanned_pdf_is_read_page_by_page():
+    from unittest.mock import patch
+    import pytest
+    from precisionrag import images
+    data = _scan_pdf(2)
+    assert extract_text("scan.pdf", data) == ""                     # no text layer
+    with patch("precisionrag.images._vision", side_effect=[{"text": "Invoice 42\nTotal | 120 EUR"}, {"text": ""}]) as v:
+        text = images.scanned_pdf_text(data)
+    assert text == "Page 1:\nInvoice 42\nTotal | 120 EUR" and v.call_count == 2
+    with patch("precisionrag.images._vision", return_value={"text": None, "error": "down"}), pytest.raises(images.ImageError):
+        images.scanned_pdf_text(data)
+    with pytest.raises(images.ImageError, match="at most 1"):
+        images.scanned_pdf_text(data, max_pages=1)

@@ -158,6 +158,38 @@ def describe(jpeg: bytes, title: str) -> str:
     return r["text"]
 
 
+TRANSCRIBE = ("This is one page of a scanned document. Transcribe all of its text exactly, in reading order. Write "
+              "tables as one row per line with ' | ' between cells. Do not add comments, summaries or descriptions. "
+              "If the page has no text, reply with nothing.")
+MAX_SCAN_PAGES = 40
+
+
+def scanned_pdf_text(data: bytes, max_pages: int = MAX_SCAN_PAGES) -> str:
+    """Text of a scanned PDF (pages that are pictures), read page by page by the vision model. Raises ImageError
+    when there is nothing to read or the model is unavailable."""
+    from pypdf import PdfReader
+    reader, pages = PdfReader(io.BytesIO(data)), []
+    if len(reader.pages) > max_pages:
+        raise ImageError(f"this scanned PDF has {len(reader.pages)} pages; at most {max_pages} can be read. "
+                         "Split it into smaller files.")
+    for n, page in enumerate(reader.pages, 1):
+        try:
+            imgs = sorted(page.images, key=lambda i: len(i.data), reverse=True)
+        except Exception:
+            imgs = []
+        if not imgs:
+            continue
+        r = _vision([{"role": "user", "content": [{"type": "text", "text": TRANSCRIBE},
+                      {"type": "image_url", "image_url": {"url": data_url(prepare(imgs[0].data)["model"])}}]}], 1500)
+        if r.get("text") is None:
+            raise ImageError(f"page {n} could not be read ({r.get('error', 'no reply')})")
+        if r["text"].strip():
+            pages.append(f"Page {n}:\n{r['text'].strip()}")
+    if not pages:
+        raise ImageError("no text was found in this PDF, and its pages have no readable pictures")
+    return "\n\n".join(pages)
+
+
 def index_text(title: str, description: str | None, taken: str | None, width: int, height: int) -> str:
     head = f"Photo: {title}." + (f" Taken on {taken}." if taken else "") + f" Size {width} x {height} pixels."
     return head + ("\n\n" + description if description else "")

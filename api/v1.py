@@ -184,7 +184,8 @@ def _add_photo(wid: str, slug: str, data: bytes, title: str, filename: str) -> d
 @router.post("/documents", status_code=202, dependencies=[Depends(upload_limit)])
 async def upload(files: list[UploadFile] = File(...), title: str | None = Form(None), id: str | None = Form(None),
                  ws: dict = Depends(editor)):
-    """Upload files (PDF, DOCX, TXT, MD, HTML) or photos (JPEG, PNG, WebP, HEIC…). Each becomes a document: text is
+    """Upload files (PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, HTML) or photos (JPEG, PNG, WebP, HEIC…). Scanned PDFs are
+    read page by page by the vision model. Each becomes a document: text is
     split into overlapping parts; a photo is described by a vision model (what it shows and any text in it) and that
     description is indexed. The same id (default: from the file name) is a new version. One background job per file."""
     if (title or id) and len(files) != 1:
@@ -204,7 +205,13 @@ async def upload(files: list[UploadFile] = File(...), title: str | None = Form(N
         def work(data=data, name=name, slug=slug, doc_title=doc_title, wid=ws["id"], photo=photo):
             if photo:
                 return _add_photo(wid, slug, data, doc_title, name)
-            return _add_text(wid, slug, extract_text(name, data), doc_title, filename=name)
+            text = extract_text(name, data)
+            if name.lower().endswith(".pdf") and len(text) < 40:       # a scan: pages are pictures, not text
+                if not img.descriptions_enabled():
+                    raise ValueError("this PDF is a scan with no text layer. Reading scans needs the vision model "
+                                     "(IMAGE_DESCRIPTIONS is off on this server).")
+                text = img.scanned_pdf_text(data)
+            return _add_text(wid, slug, text, doc_title, filename=name)
 
         jobs.append(_submit(ws, "photo" if photo else "file", {"name": name, "doc": slug, "bytes": len(data)}, work))
     return {"jobs": jobs}
