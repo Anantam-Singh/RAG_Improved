@@ -5,6 +5,7 @@ field). Every read adds a `workspace = <id>` condition inside Qdrant's search, a
 so one company can never read, overwrite or delete another's documents.
 
 API keys are shown once. Only a SHA-256 hash and a short prefix are stored (SQLite, data/workspaces.sqlite).
+People, their sign-ins and their roles in each workspace are in precisionrag/accounts.py (same database).
 """
 from __future__ import annotations
 
@@ -62,6 +63,8 @@ class Registry:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as c:
             c.executescript(SCHEMA)
+        from .accounts import Accounts
+        self.accounts = Accounts(self.path)        # people, sign-ins, members and invitations (same database)
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path)
@@ -105,6 +108,7 @@ class Registry:
         return key
 
     def delete(self, wid: str) -> None:
+        self.accounts.forget_workspace(wid)
         with _lock, self._conn() as c:
             c.execute("DELETE FROM workspaces WHERE id=?", (wid,))
 
