@@ -1,10 +1,12 @@
-"""PrecisionRAG HTTP API. Models load once at start-up; every response includes per-stage timings.
+"""PrecisionRAG HTTP API. Models load once at start-up.
 
     python -m uvicorn api.main:app --host 127.0.0.1 --port 8765
     web app: http://127.0.0.1:8765/   ·   API docs: http://127.0.0.1:8765/docs
 
-Production settings (all optional) are read from the environment — see api/security.py and .env.example:
-PRECISIONRAG_API_KEY, PRECISIONRAG_READ_KEY, ANSWER_RATE_PER_MIN, UPLOAD_RATE_PER_MIN, MAX_UPLOAD_MB, CORS_ORIGINS.
+Two parts:
+  * /v1/…  the product: company workspaces, their documents and cited answers (api/v1.py)
+  * /search, /answer, /passages, /dashboard … the MS MARCO benchmark indexes, used by the evaluation scripts
+Production settings (all optional) are read from the environment — see api/security.py and .env.example.
 """
 from __future__ import annotations
 
@@ -12,22 +14,24 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from api import v1
 from api.jobs import Jobs
-from api.security import answer_limit, auth_required, require_read_key, require_write_key, upload_limit
+from api.security import answer_limit, require_read_key, require_write_key, signup_mode
 from precisionrag import changelog
 from precisionrag.cache import ResultCache
 from precisionrag.config import get_settings
-from precisionrag.documents import ALLOWED, extract_text, slugify
+from precisionrag.documents import ALLOWED
 from precisionrag.rerank import reranker_name
 from precisionrag.retriever import MODES, Retriever
 from precisionrag.store import Store
 from precisionrag.updates import Updater, index_version
+from precisionrag.workspaces import Registry, WorkspaceDocs
 
 state: dict = {}
 INDEXES = {"100k": None, "500k": "msmarco_500k"}   # None = the main collection from config.yaml / QDRANT_COLLECTION
@@ -50,10 +54,6 @@ DEMO_DOCS = [
 DEMO_SOURCE = "acme-policies.internal"
 
 
-def max_upload_bytes() -> int:
-    return int(float(os.getenv("MAX_UPLOAD_MB", "25")) * 2**20)
-
-
 class PassageIn(BaseModel):
     text: str = Field(..., min_length=1)
     doc_id: str | None = Field(None, description="same doc_id = new version of that document")
@@ -67,36 +67,56 @@ async def lifespan(app: FastAPI):
     s = get_settings()
     devices = (s.raw.get("serving") or {}).get("devices", {})
     dev = lambda k: devices.get(k) if devices.get(k) in ("cpu", "cuda") and (devices.get(k) == "cpu" or s.device == "cuda") else None
-    main = Retriever(device=dev("100k"))          # config serving.devices: 100k → CPU profile by default
-    if main.store.ensure():                       # a fresh install starts with an empty collection for uploads
-        print(f"created empty collection '{main.store.collection}'")
-    main.warmup()
-    state["retrievers"] = {"100k": main}
-    big = Store(INDEXES["500k"])
-    if big.exists() and big.count() > 0:          # the 500k scale index, if it has been built
-        state["retrievers"]["500k"] = Retriever(big, device=dev("500k"))
-        state["retrievers"]["500k"].warmup()
-    state["updater"] = Updater(main.store)
+    # company workspaces: one shared collection, created empty on the first start
+    docs_store = Store(os.getenv("WORKSPACE_COLLECTION") or s["qdrant"].get("workspace_collection", "workspace_docs"))
+    if docs_store.ensure():
+        print(f"created collection '{docs_store.collection}' for workspaces")
+    else:
+        from precisionrag.store import ensure_payload_indexes
+        ensure_payload_indexes(docs_store.client, docs_store.collection)
+    docs_retriever = Retriever(docs_store, device=dev("docs"))
+    docs_retriever.warmup()
+    jobs = Jobs()
+    v1.STATE.update(registry=Registry(), docs=WorkspaceDocs(docs_store), retriever=docs_retriever, jobs=jobs)
+    # MS MARCO benchmark indexes, only if they have been built (scripts/build_index.py)
+    state["retrievers"] = {}
+    for name, coll in INDEXES.items():
+        st = Store(coll)
+        if st.exists() and st.count() > 0:
+            state["retrievers"][name] = Retriever(st, device=dev(name))
+            state["retrievers"][name].warmup()
+    if "100k" in state["retrievers"]:
+        state["updater"] = Updater(state["retrievers"]["100k"].store)
     state["cache"] = ResultCache()
-    state["jobs"] = Jobs()
-    from precisionrag.dashboard import dashboard
-    dashboard()   # pre-compute the web dashboard BEFORE serving, so it never competes with a search for the CPU
+    state["jobs"] = jobs
+    if state["retrievers"]:
+        from precisionrag.dashboard import dashboard
+        dashboard()   # pre-compute before serving, so it never competes with a request for the CPU
     yield
     state.clear()
+    v1.STATE.clear()
 
 
 app = FastAPI(title="PrecisionRAG", version=VERSION, lifespan=lifespan,
-              description="Precise, fast retrieval for RAG: hybrid search, cross-encoder re-ranking, your own documents.")
+              description="Answers from your company's own documents, with citations. Create a workspace with "
+                          "POST /v1/workspaces, then send its key in the X-API-Key header.")
+app.include_router(v1.router)
 
 if origins := [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]:
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
 
 
 def retriever(index: str = "100k") -> Retriever:
-    r = state["retrievers"].get(index)
+    r = state.get("retrievers", {}).get(index)
     if r is None:
-        raise HTTPException(400, f"index '{index}' is not available (built: {sorted(state['retrievers'])})")
+        raise HTTPException(400, f"benchmark index '{index}' is not available (built: {sorted(state.get('retrievers', {}))})")
     return r
+
+
+def updater() -> Updater:
+    if "updater" not in state:
+        raise HTTPException(400, "the 100k benchmark index is not built")
+    return state["updater"]
 
 
 WEB = Path(__file__).resolve().parents[1] / "web"
@@ -128,23 +148,23 @@ def dashboard_data():
 @app.get("/health")
 def health():
     s = get_settings()
-    r = retriever()
-    return {"status": "ok", "version": VERSION, "points": r.store.count(), "collection": r.store.collection,
-            "indexes": {k: v.store.count() for k, v in state["retrievers"].items()},
+    docs = v1.STATE.get("docs")
+    return {"status": "ok", "version": VERSION, "workspaces": v1.STATE["registry"].count() if v1.STATE else None,
+            "workspace_collection": docs.store.collection if docs else None,
+            "benchmark_indexes": {k: v.store.count() for k, v in state.get("retrievers", {}).items()},
             "serving": {k: {"device": v.device, "profile": v.profile_name, "rerank_depth": v.profile["rerank_depth"],
                             "reranker": reranker_name(v.device), "abstain_below": v.profile.get("abstain_below")}
-                        for k, v in state["retrievers"].items()},
+                        for k, v in state.get("retrievers", {}).items()},
             "profile": s.profile_name, "device": s.device, "config_fingerprint": s.fingerprint,
-            "index_version": index_version(), "cache": state["cache"].stats()}
+            "index_version": index_version(), "cache": state["cache"].stats() if "cache" in state else None}
 
 
 @app.get("/config")
 def public_config():
     """What the web app needs to know before the first request."""
-    return {"version": VERSION, "auth_required": auth_required(),
-            "read_key": os.getenv("PRECISIONRAG_READ_KEY", "").lower() in ("1", "true", "yes"),
-            "max_upload_mb": round(max_upload_bytes() / 2**20, 1), "allowed_types": sorted(ALLOWED),
-            "indexes": sorted(state.get("retrievers", {})), "modes": list(MODES)}
+    from precisionrag.answer import available_keys
+    return {"version": VERSION, "signup": signup_mode(), "answers": bool(available_keys()),
+            "max_upload_mb": round(v1.max_upload_bytes() / 2**20, 1), "allowed_types": sorted(ALLOWED)}
 
 
 @app.get("/meta", dependencies=[Depends(require_read_key)])
@@ -207,84 +227,19 @@ def answer(q: str = Query(..., min_length=1, max_length=2000), mode: str = "hybr
     return {**grounded_answer(q, [h["text"] for h in res["hits"]]), "abstained": False, "search": res}
 
 
-# ---------------------------------------------------------------------------------------------- your documents
-@app.post("/documents", status_code=202, dependencies=[Depends(require_write_key), Depends(upload_limit)])
-async def upload_documents(files: list[UploadFile] = File(...), title: str | None = Form(None),
-                           doc_id: str | None = Form(None)):
-    """Upload one or more files (PDF, DOCX, TXT, MD, HTML). Each becomes a document in your library, split into
-    overlapping chunks. Same doc_id (default: from the file name) = a new version. Returns one job per file."""
-    if (title or doc_id) and len(files) != 1:
-        raise HTTPException(400, "title and doc_id can only be set when uploading a single file")
-    limit, out = max_upload_bytes(), []
-    for f in files:
-        name = f.filename or "document.txt"
-        if Path(name).suffix.lower() not in ALLOWED:
-            raise HTTPException(415, f"{name}: unsupported type (allowed: {', '.join(sorted(ALLOWED))})")
-        data = await f.read(limit + 1)
-        if len(data) > limit:
-            raise HTTPException(413, f"{name}: larger than {limit // 2**20} MB")
-        did = slugify(doc_id or name)
-        doc_title = (title or Path(name).stem).strip()[:200]
-
-        def work(data=data, name=name, did=did, doc_title=doc_title):
-            text = extract_text(name, data)
-            return state["updater"].upsert_document(text, doc_id=did, title=doc_title, filename=name)
-
-        out.append(state["jobs"].submit("upload", {"filename": name, "doc_id": did, "bytes": len(data)}, work))
-    return {"jobs": out}
-
-
-@app.get("/jobs/{job_id}")
-def job_status(job_id: str):
-    job = state["jobs"].get(job_id)
-    if not job:
-        raise HTTPException(404, "unknown job")
-    return job
-
-
-@app.get("/jobs")
-def recent_jobs(limit: int = Query(30, ge=1, le=200)):
-    return {"jobs": state["jobs"].recent(limit)}
-
-
-@app.get("/documents", dependencies=[Depends(require_read_key)])
-def list_documents():
-    """Your library: every internal document (uploads and short passages), newest first."""
-    docs = state["updater"].list_documents()
-    return {"documents": docs, "count": len(docs), "chunks": sum(d["chunks"] or 1 for d in docs)}
-
-
-@app.get("/documents/{doc_id}", dependencies=[Depends(require_read_key)])
-def get_document(doc_id: str):
-    chunks = state["updater"].document_chunks(doc_id)
-    if not chunks:
-        raise HTTPException(404, f"{doc_id} not found")
-    head = chunks[0]
-    return {"doc_id": doc_id, "title": head.get("title") or doc_id, "filename": head.get("filename"),
-            "version": head.get("version"), "updated_at": head.get("updated_at"), "topic": head.get("topic"),
-            "chunks": [{"chunk": c.get("chunk"), "text": c.get("text"), "topic": c.get("topic")} for c in chunks],
-            "history": [{k: v for k, v in h.items() if k != "text"}            # versions without their full text
-                        for h in changelog.history(retriever().store.collection, doc_id)]}
-
-
-@app.delete("/documents/{doc_id}", dependencies=[Depends(require_write_key)])
-def delete_document(doc_id: str):
-    return delete_passage(doc_id)
-
-
 # ---------------------------------------------------------------------------------------------- single passages
 @app.post("/passages", dependencies=[Depends(require_write_key)])
 def upsert_passage(p: PassageIn):
     """Insert a new document, or a new version of an existing doc_id. No index rebuild."""
     try:
-        return state["updater"].upsert(p.text, doc_id=p.doc_id, source=p.source, category=p.category, corpus=p.corpus)
+        return updater().upsert(p.text, doc_id=p.doc_id, source=p.source, category=p.category, corpus=p.corpus)
     except ValueError as e:          # empty text after cleaning
         raise HTTPException(400, str(e))
 
 
 @app.get("/passages/{doc_id}", dependencies=[Depends(require_read_key)])
 def get_passage(doc_id: str):
-    doc = state["updater"].get(doc_id)
+    doc = updater().get(doc_id)
     if not doc:
         raise HTTPException(404, f"{doc_id} not found")
     return doc
@@ -304,7 +259,7 @@ def changes(limit: int = Query(30, ge=1, le=200)):
 
 @app.delete("/passages/{doc_id}", dependencies=[Depends(require_write_key)])
 def delete_passage(doc_id: str):
-    res = state["updater"].delete(doc_id)
+    res = updater().delete(doc_id)
     if res["status"] == "not_found":
         raise HTTPException(404, f"{doc_id} not found")
     return res
@@ -313,7 +268,7 @@ def delete_passage(doc_id: str):
 @app.post("/demo/company-docs", dependencies=[Depends(require_write_key)])
 def load_demo_docs():
     """Loads 5 fictional 'Acme Retail' policy documents (corpus=internal) for the live-update demo."""
-    up = state["updater"]
+    up = updater()
     return {"loaded": [up.upsert(text, doc_id=d, source=DEMO_SOURCE, category="description", corpus="internal")
                        for d, text in DEMO_DOCS]}
 
@@ -321,5 +276,5 @@ def load_demo_docs():
 @app.delete("/demo/company-docs", dependencies=[Depends(require_write_key)])
 def remove_demo_docs():
     """Removes the demo documents again (run this before re-running any evaluation)."""
-    up = state["updater"]
+    up = updater()
     return {"removed": [up.delete(d) for d, _ in DEMO_DOCS]}
