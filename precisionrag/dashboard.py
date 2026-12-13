@@ -140,6 +140,34 @@ def _tags(R: Path) -> dict:
     return out
 
 
+def _improvements(R: Path) -> dict:
+    """Version 1.0 measurements: re-ranker comparison (dev_large), no-answer detection, int8 quantisation."""
+    out = {"rerankers": {}, "abstain": None, "quantization": None, "int8_ir": None}
+    for index, coll in (("100k", "msmarco"), ("500k", "msmarco_500k")):
+        f = R / "experiments" / f"rank_signals_dev_large_{coll}.csv"
+        if f.exists():
+            d = pd.read_csv(f)
+            d = d[(d["alpha"] == 0) & (d["topic_boost"] == 0)]          # the plain re-ranker, no blending
+            out["rerankers"][index] = [{"model": r.model, "depth": int(r.depth), "mrr@10": round(float(r["mrr@10"]), 4),
+                                        "ms_rerank20_gpu": None if pd.isna(r.rerank20_ms_gpu) else float(r.rerank20_ms_gpu)}
+                                       for _, r in d.iterrows()]
+    a = _json(R / "abstain" / "summary.json")
+    out["abstain"] = a and a["data"]
+    q = _json(R / "scale" / "quantization.json")
+    out["quantization"] = q and q["data"]
+    dense = R / "ir" / "test_dense_msmarco_500k_perquery.csv"
+    if dense.exists():
+        res = {}
+        for m in ("dense", "hybrid_rerank"):
+            a_, b_ = R / "ir" / f"test_{m}_msmarco_500k_perquery.csv", R / "ir" / f"test_{m}_int8_msmarco_500k_perquery.csv"
+            if a_.exists() and b_.exists():
+                x = pd.read_csv(a_).set_index("qid")["mrr@10"]
+                y = pd.read_csv(b_).set_index("qid")["mrr@10"].reindex(x.index)
+                res[m] = {"float32": round(float(x.mean()), 4), "int8": round(float(y.mean()), 4), "vs_float32": _bs(x, y)}
+        out["int8_ir"] = res or None
+    return out
+
+
 @lru_cache(maxsize=1)
 def _build(stamp: tuple) -> dict:
     s = get_settings()
@@ -152,6 +180,7 @@ def _build(stamp: tuple) -> dict:
     if b100 and b100c:   # the CPU timing run used a temporary collection next to the others; RAM is the 100k index's own
         b100c["ram_after"] = b100["ram_after"]
     return {
+        "improvements": _improvements(R),
         "ragas_500k": _ragas(R, judge, "_500k"),
         "scale": {"100k": b100, "100k_cpu": b100c, "500k": _build_stats(R, 500000),
                   "candidate_recall_500k": bs500 and bs500["data"].get("candidate_recall")},
