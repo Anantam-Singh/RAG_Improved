@@ -7,10 +7,12 @@ paths:
   eval_dir: eval                # frozen question sets (small, committed)
   results_dir: results          # every measurement, stamped (committed)
   changelog: data/changelog.sqlite   # history of every live insert/update/delete (local, not committed)
+  workspaces: data/workspaces.sqlite # companies and their hashed API keys       (env: WORKSPACES_DB)
 
 qdrant:
   url: http://127.0.0.1:6333    # never "localhost" on Windows: +2 s per call (IPv6 fallback)   (env: QDRANT_URL)
-  collection: msmarco
+  collection: msmarco             # MS MARCO benchmark index (100k)
+  workspace_collection: workspace_docs   # every company's documents, isolated by workspace   (env: WORKSPACE_COLLECTION)
   hnsw_m: 16
   hnsw_ef_construct: 100
   hnsw_ef_search: 128
@@ -55,7 +57,7 @@ profiles:
 # The 100k index runs the CPU profile (CPU models, MiniLM rerank top-10) to show the system works without a GPU;
 # the 500k index runs the GPU profile (bge-reranker-base, top-30). Set both to cuda to serve everything from the GPU.
 serving:
-  devices: {"100k": cpu, "500k": cuda}
+  devices: {"100k": cpu, "500k": cuda, "docs": cpu}   # docs = company workspaces
 
 index:
   upload_batch: 512

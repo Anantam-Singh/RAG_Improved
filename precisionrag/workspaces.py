@@ -1,0 +1,166 @@
+"""Workspaces: one per company (or team). Each has its own API key and sees only its own documents.
+
+Isolation: all companies share one Qdrant collection, and every chunk carries `workspace` (a tenant-indexed payload
+field). Every read adds a `workspace = <id>` condition inside Qdrant's search, and point IDs include the workspace id,
+so one company can never read, overwrite or delete another's documents.
+
+API keys are shown once. Only a SHA-256 hash and a short prefix are stored (SQLite, data/workspaces.sqlite).
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+from qdrant_client import models
+
+from .config import ROOT, get_settings
+from .store import Store
+from .updates import Updater
+
+_lock = threading.Lock()
+KEY_PREFIX = "prag_"
+SCHEMA = """CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    key_hint TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _hash(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _new_key() -> str:
+    return KEY_PREFIX + secrets.token_urlsafe(32)
+
+
+def clean_name(name: str) -> str:
+    name = re.sub(r"\s+", " ", (name or "")).strip()
+    if not 2 <= len(name) <= 80:
+        raise ValueError("workspace name must be 2 to 80 characters")
+    return name
+
+
+class Registry:
+    """Workspace records and API keys."""
+
+    def __init__(self, path: str | Path | None = None):
+        p = Path(path or os.getenv("WORKSPACES_DB") or get_settings()["paths"].get("workspaces", "data/workspaces.sqlite"))
+        self.path = p if p.is_absolute() else ROOT / p
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._conn() as c:
+            c.executescript(SCHEMA)
+
+    def _conn(self) -> sqlite3.Connection:
+        c = sqlite3.connect(self.path)
+        c.row_factory = sqlite3.Row
+        return c
+
+    @staticmethod
+    def _public(row) -> dict:
+        return {"id": row["id"], "name": row["name"], "key_hint": row["key_hint"], "created_at": row["created_at"]}
+
+    def create(self, name: str) -> tuple[dict, str]:
+        name, key, wid = clean_name(name), _new_key(), "ws_" + secrets.token_hex(6)
+        with _lock, self._conn() as c:
+            c.execute("INSERT INTO workspaces (id, name, key_hash, key_hint, created_at) VALUES (?,?,?,?,?)",
+                      (wid, name, _hash(key), key[:9] + "…" + key[-4:], _now()))
+        return self.get(wid), key
+
+    def get(self, wid: str) -> dict | None:
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM workspaces WHERE id=?", (wid,)).fetchone()
+        return self._public(row) if row else None
+
+    def resolve(self, key: str | None) -> dict | None:
+        """API key → workspace, or None. Looks up the hash, so the key itself is never stored or compared."""
+        if not key or not key.startswith(KEY_PREFIX):
+            return None
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM workspaces WHERE key_hash=?", (_hash(key),)).fetchone()
+        return self._public(row) if row else None
+
+    def rename(self, wid: str, name: str) -> dict:
+        with _lock, self._conn() as c:
+            c.execute("UPDATE workspaces SET name=? WHERE id=?", (clean_name(name), wid))
+        return self.get(wid)
+
+    def rotate_key(self, wid: str) -> str:
+        """Issues a new key; the old one stops working immediately."""
+        key = _new_key()
+        with _lock, self._conn() as c:
+            c.execute("UPDATE workspaces SET key_hash=?, key_hint=? WHERE id=?", (_hash(key), key[:9] + "…" + key[-4:], wid))
+        return key
+
+    def delete(self, wid: str) -> None:
+        with _lock, self._conn() as c:
+            c.execute("DELETE FROM workspaces WHERE id=?", (wid,))
+
+    def count(self) -> int:
+        with self._conn() as c:
+            return c.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
+
+
+class WorkspaceDocs:
+    """A workspace's documents inside the shared collection. Document ids are short slugs inside a workspace; the
+    stored doc_id is "<workspace>/<slug>", which makes point IDs unique per workspace."""
+
+    def __init__(self, store: Store):
+        self.store = store
+        self.updater = Updater(store)
+
+    @staticmethod
+    def key(wid: str, slug: str) -> str:
+        return f"{wid}/{slug}"
+
+    def _flt(self, wid: str, **more) -> models.Filter:
+        must = [models.FieldCondition(key="workspace", match=models.MatchValue(value=wid))]
+        must += [models.FieldCondition(key=k, match=models.MatchValue(value=v)) for k, v in more.items()]
+        return models.Filter(must=must)
+
+    def add(self, wid: str, slug: str, text: str, title: str, filename: str | None = None, source: str = "upload",
+            url: str | None = None) -> dict:
+        r = self.updater.upsert_document(text, doc_id=self.key(wid, slug), title=title, filename=filename,
+                                         source=source, corpus="internal",
+                                         extra={"workspace": wid, "slug": slug, **({"url": url} if url else {})})
+        return {**r, "doc_id": slug}
+
+    def list(self, wid: str, limit: int = 1000) -> list[dict]:
+        pts, _ = self.store.client.scroll(self.store.collection, scroll_filter=self._flt(wid, chunk=0), limit=limit,
+                                          with_payload=True, with_vectors=False)
+        rows = [{"id": p.payload.get("slug"), "title": p.payload.get("title") or p.payload.get("slug"),
+                 "filename": p.payload.get("filename"), "url": p.payload.get("url"), "source": p.payload.get("source"),
+                 "version": p.payload.get("version", 1), "updated_at": p.payload.get("updated_at"),
+                 "parts": p.payload.get("n_chunks", 1), "topic": p.payload.get("topic"),
+                 "preview": (p.payload.get("text") or "")[:240]} for p in pts]
+        return sorted(rows, key=lambda r: r["updated_at"] or "", reverse=True)
+
+    def get(self, wid: str, slug: str) -> list[dict]:
+        pts, _ = self.store.client.scroll(self.store.collection, scroll_filter=self._flt(wid, slug=slug), limit=2000,
+                                          with_payload=True, with_vectors=False)
+        return sorted((p.payload for p in pts), key=lambda p: p.get("chunk", 0))
+
+    def delete(self, wid: str, slug: str) -> dict:
+        r = self.updater.delete(self.key(wid, slug))
+        return {**r, "doc_id": slug}
+
+    def delete_all(self, wid: str) -> None:
+        self.store.client.delete(self.store.collection, wait=True,
+                                 points_selector=models.FilterSelector(filter=self._flt(wid)))
+
+    def stats(self, wid: str) -> dict:
+        c = self.store.client
+        return {"documents": c.count(self.store.collection, count_filter=self._flt(wid, chunk=0), exact=True).count,
+                "parts": c.count(self.store.collection, count_filter=self._flt(wid), exact=True).count}
