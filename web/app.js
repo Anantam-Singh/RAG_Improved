@@ -616,7 +616,7 @@ curl -X POST ${esc(origin)}/v1/documents/url -H "X-API-Key: $PRAG_KEY" \\
      -H "Content-Type: application/json" -d '{"url": "https://example.com/help/refunds"}'</pre></section>
     <section class="panel glass rim danger-zone"><h2>Delete workspace</h2>
       <p class="hint" style="margin:6px 0 14px">Deletes every document, the change history in search, and the key. This cannot be undone.</p>
-      <form class="set-row" id="del"><label class="field">Type <b>${esc(ws.name)}</b> to confirm<input class="input" name="confirm" autocomplete="off"></label><button class="btn danger" type="submit">Delete workspace</button></form></section>
+      <form class="set-row" id="del"><label class="field"><span>Type <b>${esc(ws.name)}</b> to confirm</span><input class="input" name="confirm" autocomplete="off"></label><button class="btn danger" type="submit">Delete workspace</button></form></section>
   </div>`;
   document.getElementById("rn").onsubmit = async (e) => {
     e.preventDefault();

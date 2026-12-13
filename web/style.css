@@ -266,6 +266,7 @@ details.more .src { opacity: .78; }
 .thinking i:nth-child(2) { animation-delay: .15s; } .thinking i:nth-child(3) { animation-delay: .3s; }
 @keyframes dots { 30% { transform: translateY(-5px); background: var(--lilac); } }
 .composer { position: sticky; bottom: 16px; border-radius: 26px; padding: 8px 8px 8px 20px; display: flex; gap: 10px; align-items: flex-end; }
+.composer.glass { background: var(--surface-2); box-shadow: 0 -22px 36px 8px color-mix(in srgb, var(--base) 88%, transparent), var(--shadow-2); }
 .composer textarea { flex: 1; border: 0; background: transparent; outline: none; resize: none; font-size: 16px; line-height: 1.5; padding: 10px 0; max-height: 180px; min-height: 24px; }
 .composer .send { width: 44px; height: 44px; border-radius: 50%; border: 0; cursor: pointer; background: var(--ink); color: var(--base); display: grid; place-items: center;
                   transition: transform .25s var(--ease), opacity .2s; flex-shrink: 0; }
@@ -316,7 +317,7 @@ details.more .src { opacity: .78; }
 .empty b { display: block; font-weight: 400; font-size: 20px; letter-spacing: -.02em; color: var(--ink); margin-bottom: 6px; }
 
 /* settings */
-.set-grid { display: grid; gap: 16px; max-width: 780px; }
+.set-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 780px; }
 .set-row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 .set-row .field { flex: 1; min-width: 220px; }
 pre.snippet { margin: 12px 0 0; padding: 16px 18px; border-radius: 16px; background: #15171c; color: #d9deea; font: 12.5px/1.7 var(--mono); overflow-x: auto; }
