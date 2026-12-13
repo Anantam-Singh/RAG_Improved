@@ -18,7 +18,6 @@ import io
 import os
 import re
 import shutil
-import time
 from pathlib import Path
 
 from .config import get_settings
@@ -129,34 +128,25 @@ def descriptions_enabled() -> bool:
     return os.getenv("IMAGE_DESCRIPTIONS", "on").lower() not in ("off", "0", "false", "no")
 
 
-_pool = None
-
-
 def _vision(messages: list[dict], max_tokens: int) -> dict:
-    """One call to the vision model, moving to the next Groq key when one reaches its limit."""
-    global _pool
-    from .groq_quota import KeyPool, available_keys
-    if not available_keys():
-        return {"text": None, "error": "GROQ_API_KEY not set"}
-    if _pool is None:
-        _pool = KeyPool()
-    from groq import AuthenticationError, Groq, RateLimitError
-    s = get_settings()
-    model = s["groq"].get("vision_model") or s["groq"]["answer_model"]
-    t = time.perf_counter()
-    while True:
-        try:
-            r = Groq(api_key=_pool.key, timeout=60).chat.completions.create(
-                model=model, temperature=0, max_tokens=max_tokens, messages=messages)
-            text = r.choices[0].message.content or ""
-            if "</think>" in text:
-                text = text.split("</think>", 1)[1]
-            return {"text": text.strip(), "model": model, "ms": round((time.perf_counter() - t) * 1000, 1)}
-        except (RateLimitError, AuthenticationError) as e:
-            if not _pool.rotate(model, type(e).__name__):
-                return {"text": None, "error": f"{type(e).__name__} on every Groq key"}
-        except Exception as e:
-            return {"text": None, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+    """One call to the vision model (see llm.py: key rotation, reasoning removed)."""
+    from .llm import complete
+    return complete(messages, max_tokens=max_tokens, kind="vision")
+
+
+def answer_messages(question: str, passages: list[str], images: dict[int, bytes], user_photo: bytes | None,
+                    history: list[dict] | None = None) -> list[dict]:
+    from .answer import _history_messages
+    content: list[dict] = []
+    if user_photo:
+        content += [{"type": "text", "text": "The user's photo:"},
+                    {"type": "image_url", "image_url": {"url": data_url(user_photo)}}]
+    for n, jpeg in sorted(images.items())[:4]:
+        content += [{"type": "text", "text": f"Photo for passage [{n}]:"},
+                    {"type": "image_url", "image_url": {"url": data_url(jpeg)}}]
+    ctx = "\n\n".join(f"[{i}] {p}" for i, p in enumerate(passages, 1)) or "(no passages)"
+    content.append({"type": "text", "text": f"Passages:\n{ctx}\n\nQuestion: {question}"})
+    return [{"role": "system", "content": ANSWER}, *_history_messages(history), {"role": "user", "content": content}]
 
 
 def describe(jpeg: bytes, title: str) -> str:
@@ -173,18 +163,10 @@ def index_text(title: str, description: str | None, taken: str | None, width: in
     return head + ("\n\n" + description if description else "")
 
 
-def answer_with_images(question: str, passages: list[str], images: dict[int, bytes], user_photo: bytes | None) -> dict:
+def answer_with_images(question: str, passages: list[str], images: dict[int, bytes], user_photo: bytes | None,
+                       history: list[dict] | None = None) -> dict:
     """Grounded answer where passage n may come with its photo, and the user may have attached one of their own."""
-    content: list[dict] = []
-    if user_photo:
-        content += [{"type": "text", "text": "The user's photo:"},
-                    {"type": "image_url", "image_url": {"url": data_url(user_photo)}}]
-    for n, jpeg in sorted(images.items())[:4]:
-        content += [{"type": "text", "text": f"Photo for passage [{n}]:"},
-                    {"type": "image_url", "image_url": {"url": data_url(jpeg)}}]
-    ctx = "\n\n".join(f"[{i}] {p}" for i, p in enumerate(passages, 1)) or "(no passages)"
-    content.append({"type": "text", "text": f"Passages:\n{ctx}\n\nQuestion: {question}"})
-    r = _vision([{"role": "system", "content": ANSWER}, {"role": "user", "content": content}], 700)
+    r = _vision(answer_messages(question, passages, images, user_photo, history), 700)
     return {"answer": r.get("text"), "error": r.get("error"), "model": r.get("model")}
 
 
