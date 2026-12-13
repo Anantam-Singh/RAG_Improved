@@ -163,3 +163,19 @@ def test_gray_zone_lets_the_model_decide():
     with patch("precisionrag.llm.complete", return_value={"text": "The retrieved passages do not contain the answer."}):
         r = client.post("/v1/ask", headers=h, json={"question": "parking at the office?", "follow_ups": False}).json()
     assert r["found"] is False and r["answer"] is None and r["declined"]
+
+
+def test_questions_in_other_languages_are_searched_in_english_and_in_their_own():
+    assert answer.looks_english("How long do refunds take?") and answer.looks_english("Refund time?")
+    assert not answer.looks_english("रिफंड में कितना समय लगता है?")
+    assert not answer.looks_english("Combien de jours de congé avons-nous par an ?")
+    _, h = new_ws()
+    v1.STATE["retriever"].search.return_value.to_dict.return_value = {
+        "hits": [HIT], "params": {"answerable": True}, "timings_ms": {"total": 30}}
+    with patch("precisionrag.llm.complete", side_effect=[{"text": "How long do refunds take?"},
+                                                         {"text": "रिफंड 5 कार्य दिवसों में होता है [1]।"}]) as c:
+        r = client.post("/v1/ask", headers=h, json={"question": "रिफंड में कितना समय लगता है?", "follow_ups": False}).json()
+    queries = [x.args[0] for x in v1.STATE["retriever"].search.call_args_list]
+    assert queries == ["How long do refunds take?", "रिफंड में कितना समय लगता है?"]       # translated, then original
+    assert r["searched_for"] == "How long do refunds take?" and r["answer"].startswith("रिफंड")
+    assert "language the question is written in" in c.call_args.args[0][0]["content"]

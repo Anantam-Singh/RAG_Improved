@@ -43,7 +43,7 @@ ANSWER = (
     "the photo itself is attached with the same number. Cite what you use like [1] or [2]. If the user attached their "
     "own photo, it is labelled 'the user's photo': you may describe what it shows, but company facts must come from "
     "the numbered passages. If the passages and images do not contain the answer, say exactly: \"The retrieved "
-    "passages do not contain the answer.\" Answer in at most 4 sentences.")
+    "passages do not contain the answer.\" Answer in at most 4 sentences, in the language the question is written in.")
 
 
 class ImageError(ValueError):

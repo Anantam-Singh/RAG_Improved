@@ -530,7 +530,7 @@ def _cache_put(key: tuple | None, out: dict) -> None:
 def _prepare(body: Question, ws: dict) -> dict:
     """Search (with the follow-up rewritten, the user's photo described) and build the model's messages.
     messages=None means there is nothing to answer from."""
-    from precisionrag.answer import answer_messages, rewrite_query
+    from precisionrag.answer import answer_messages, looks_english, rewrite_query
     history = [h.model_dump() for h in body.history][-3:]
     user_photo, query = None, rewrite_query(body.question, history)
     searched = query
@@ -541,8 +541,13 @@ def _prepare(body: Question, ws: dict) -> dict:
             raise HTTPException(400, str(e))
         query = f"{query} {img.brief(user_photo)}".strip()     # what the photo shows becomes search words
     res = STATE["retriever"].search(query, mode="hybrid_rerank", k=5, workspace=ws["id"]).to_dict()
+    alts = []
     if user_photo is not None and query != searched:   # the question alone may match better than question + photo
-        alt = STATE["retriever"].search(searched, mode="hybrid_rerank", k=5, workspace=ws["id"]).to_dict()
+        alts.append(searched)
+    if searched != body.question and not looks_english(body.question):   # translated: documents may be in its language
+        alts.append(body.question)
+    for q in alts:
+        alt = STATE["retriever"].search(q, mode="hybrid_rerank", k=5, workspace=ws["id"]).to_dict()
         if alt["hits"] and (not res["hits"] or alt["hits"][0]["score"] > res["hits"][0]["score"]):
             res = alt
     sources = [_source(h) for h in res["hits"]]

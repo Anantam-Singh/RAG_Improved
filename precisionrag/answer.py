@@ -13,12 +13,13 @@ from . import llm
 
 SYSTEM = ("You answer questions using ONLY the numbered passages provided. Cite the passages you use like [1] or [2]. "
           "If the passages do not contain the answer, say exactly: \"The retrieved passages do not contain the answer.\" "
-          "Answer in at most 3 sentences.")
+          "Answer in at most 3 sentences. Answer in the language the question is written in.")
 
 SYSTEM_CHAT = ("You are a company's knowledge assistant. Answer using ONLY the numbered passages provided; earlier turns "
                "are context for what the user means, not a source of facts. Cite every fact like [1] or [2]. If the "
                "passages do not contain the answer, say exactly: \"The retrieved passages do not contain the answer.\" "
-               "Be concise: a short paragraph, or a short list when the answer has several items.")
+               "Be concise: a short paragraph, or a short list when the answer has several items. Answer in the "
+               "language the question is written in.")
 
 NO_PASSAGE = ("No relevant passage found: the best match scores below the reranker's confidence threshold, so no "
               "answer is generated.")
@@ -32,9 +33,27 @@ def is_refusal(text: str | None) -> bool:
     return t.startswith("the retrieved passages do not contain the answer") and len(t) < 90
 
 
-REWRITE = ("Rewrite the user's LAST question as one standalone search query, using the conversation to resolve words "
-           "like 'it', 'that', 'they' or 'what about…'. Keep names, numbers and terms exactly. If the question already "
-           "stands alone, repeat it unchanged. Output only the query, no quotes, no explanation.")
+REWRITE = ("Rewrite the user's LAST question as one standalone search query in English, using the conversation (if "
+           "any) to resolve words like 'it', 'that', 'they' or 'what about…'. Translate it if it is in another "
+           "language. Keep names, numbers and terms exactly. If the question already stands alone and is in English, "
+           "repeat it unchanged. Output only the query, no quotes, no explanation.")
+
+_EN = set("the is are was were be do does did can could should would will i you we they he she it my our your "
+          "what when where who why how which of to in for with and or not this that there from by at".split())
+_OTHER = set("le la les des du est et pour avec que qui nous vous combien quel quelle dans sur une "        # French
+             "el los las es y para con por como qué cuál cuántos cuándo dónde una del "              # Spanish
+             "der die das und ist mit nicht ich wir sie wie was wann welche eine für auf".split())  # German
+
+
+def looks_english(q: str) -> bool:
+    """Cheap check before paying for a translation: mostly ASCII letters, and not more common French, Spanish or
+    German words than common English ones."""
+    letters = [c for c in q if c.isalpha()]
+    if letters and sum(c.isascii() for c in letters) / len(letters) < 0.8:
+        return False
+    words = re.findall(r"[^\W\d_]+", q.lower())
+    return sum(w in _OTHER for w in words) <= sum(w in _EN for w in words)
+
 
 _FOLLOW_UP = re.compile(r"\b(it|its|that|this|these|those|they|them|their|there|he|she|his|her|what about|how about|"
                         r"and|also|same|else|instead|then|which one|the other|more)\b", re.I)
@@ -63,6 +82,8 @@ def grounded_answer(question: str, passages: list[str], history: list[dict] | No
 
 
 def needs_rewrite(question: str, history: list[dict] | None) -> bool:
+    if not looks_english(question):
+        return True
     return bool(history) and (len(question.split()) <= 8 or bool(_FOLLOW_UP.search(question)))
 
 
@@ -71,7 +92,7 @@ def rewrite_query(question: str, history: list[dict] | None) -> str:
     is unavailable."""
     if not needs_rewrite(question, history):
         return question
-    convo = "\n".join(f"User: {h.get('q', '')}\nAssistant: {(h.get('a') or '')[:600]}" for h in history[-3:])
+    convo = "\n".join(f"User: {h.get('q', '')}\nAssistant: {(h.get('a') or '')[:600]}" for h in (history or [])[-3:]) or "(none)"
     r = llm.complete([{"role": "system", "content": REWRITE},
                   {"role": "user", "content": f"Conversation:\n{convo}\n\nLast question: {question}"}], max_tokens=80)
     lines = (r.get("text") or "").strip().strip('"').splitlines()
