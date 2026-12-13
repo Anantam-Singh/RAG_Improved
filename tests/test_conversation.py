@@ -1,0 +1,90 @@
+"""Follow-up questions, streamed answers, citation checks, neighbouring parts, and the LLM stream's reasoning filter."""
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from api import v1
+from api.main import app  # noqa: F401  (routes)
+from precisionrag import answer, llm
+from precisionrag.workspaces import merge_overlap
+from tests.test_workspaces import HIT, client, env, new_ws  # noqa: F401  (fixture)
+
+
+def test_follow_up_is_rewritten_with_the_conversation():
+    _, h = new_ws()
+    v1.STATE["retriever"].search.return_value.to_dict.return_value = {
+        "hits": [HIT], "params": {"answerable": True}, "timings_ms": {"total": 30}}
+    history = [{"q": "What is the hotel limit in Paris?", "a": "Up to 180 euros a night [1]."}]
+    with patch("precisionrag.llm.complete", side_effect=[{"text": "hotel limit for managers in Paris"},
+                                                         {"text": "Managers get 220 euros [1]."}]) as c:
+        r = client.post("/v1/ask", headers=h, json={"question": "and for managers?", "history": history}).json()
+    assert v1.STATE["retriever"].search.call_args.args[0] == "hotel limit for managers in Paris"
+    assert r["searched_for"] == "hotel limit for managers in Paris" and r["answer"] == "Managers get 220 euros [1]."
+    msgs = c.call_args.args[0]
+    assert [m["role"] for m in msgs] == ["system", "user", "assistant", "user"]   # earlier turn is context
+
+
+def test_standalone_question_is_not_rewritten():
+    assert not answer.needs_rewrite("How many days of annual leave does a full-time employee get per year?",
+                                    [{"q": "x", "a": "y"}])
+    assert not answer.needs_rewrite("and for managers?", [])
+    with patch("precisionrag.llm.complete") as c:
+        assert answer.rewrite_query("what about it?", []) == "what about it?" and not c.called
+    with patch("precisionrag.llm.complete", return_value={"text": None, "error": "down"}):
+        assert answer.rewrite_query("and that?", [{"q": "a", "a": "b"}]) == "and that?"   # falls back
+
+
+def test_citations_to_missing_sources_are_removed():
+    text, cited = v1.check_citations("Refunds take 14 days [1][7]. Express is extra [2] .", 2)
+    assert text == "Refunds take 14 days [1]. Express is extra [2]." and cited == [1, 2]
+    assert v1.check_citations(None, 3) == (None, [])
+
+
+def test_streamed_answer():
+    _, h = new_ws()
+    v1.STATE["retriever"].search.return_value.to_dict.return_value = {
+        "hits": [HIT], "params": {"answerable": True}, "timings_ms": {"total": 30}}
+    with patch("precisionrag.llm.stream", return_value=iter(["Up to ", "180 euros [1]", " [9]."])):
+        body = client.post("/v1/ask/stream", headers=h, json={"question": "hotel limit?"}).text
+    events = [(b.split("\n")[0][7:], json.loads(b.split("\n")[1][6:])) for b in body.strip().split("\n\n")]
+    names = [e for e, _ in events]
+    assert names == ["sources", "token", "token", "token", "done"]
+    assert events[0][1]["sources"][0]["document"] == "travel-policy"
+    assert events[-1][1]["answer"] == "Up to 180 euros [1]." and events[-1][1]["cited"] == [1]
+
+
+def test_streamed_not_found_skips_the_model():
+    _, h = new_ws()
+    v1.STATE["retriever"].search.return_value.to_dict.return_value = {
+        "hits": [HIT], "params": {"answerable": False}, "timings_ms": {"total": 30}}
+    with patch("precisionrag.llm.stream") as s:
+        body = client.post("/v1/ask/stream", headers=h, json={"question": "world cup 1998?"}).text
+    assert "event: done" in body and '"answer": null' in body and not s.called
+
+
+def test_viewer_rights_are_enough_to_stream_but_a_key_is_needed():
+    assert client.post("/v1/ask/stream", json={"question": "x"}).status_code == 401
+
+
+def test_neighbouring_parts_are_joined_without_the_overlap():
+    a = "one two three four five six seven eight"
+    b = "four five six seven eight nine ten"
+    assert merge_overlap(a, b) == "one two three four five six seven eight nine ten"
+    assert merge_overlap("", b) == b and merge_overlap("x y", "z") == "x y\nz"
+
+
+def _chunks(*pieces):
+    return [SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=p))]) for p in pieces]
+
+
+def test_stream_hides_model_reasoning(monkeypatch):
+    class Fake:
+        def __init__(self, pieces): self.pieces = pieces
+        def __call__(self, **kw):
+            return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **k: _chunks(*self.pieces))))
+    monkeypatch.setattr(llm, "_pool_or_raise", lambda: SimpleNamespace(key="k", rotate=lambda *a: False))
+    import groq
+    monkeypatch.setattr(groq, "Groq", Fake(["<th", "ink>let me see", " more</thi", "nk>\n\nThe ", "answer [1]."]))
+    assert "".join(llm.stream([{"role": "user", "content": "q"}])) == "The answer [1]."
+    monkeypatch.setattr(groq, "Groq", Fake(["The ", "answer."]))
+    assert "".join(llm.stream([{"role": "user", "content": "q"}])) == "The answer."

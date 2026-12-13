@@ -162,7 +162,7 @@ def test_ask_searches_only_the_workspace_and_cites_sources():
     ws, h = new_ws()
     v1.STATE["retriever"].search.return_value.to_dict.return_value = {
         "hits": [HIT], "params": {"answerable": True}, "timings_ms": {"total": 42}}
-    with patch("precisionrag.answer.grounded_answer", return_value={"answer": "Up to 180 euros [1]."}) as g:
+    with patch("precisionrag.llm.complete", return_value={"text": "Up to 180 euros [1]."}) as g:
         r = client.post("/v1/ask", headers=h, json={"question": "hotel limit?"}).json()
     assert v1.STATE["retriever"].search.call_args.kwargs["workspace"] == ws["id"]
     assert r["found"] and r["answer"] == "Up to 180 euros [1]." and r["sources"][0]["document"] == "travel-policy"
@@ -173,7 +173,7 @@ def test_ask_says_not_found_without_calling_the_llm():
     _, h = new_ws()
     v1.STATE["retriever"].search.return_value.to_dict.return_value = {
         "hits": [HIT], "params": {"answerable": False, "top_score": -9.1}, "timings_ms": {"total": 40}}
-    with patch("precisionrag.answer.grounded_answer") as g:
+    with patch("precisionrag.llm.complete") as g:
         r = client.post("/v1/ask", headers=h, json={"question": "who won the 1998 world cup?"}).json()
     assert r["found"] is False and r["answer"] is None and not g.called
 
