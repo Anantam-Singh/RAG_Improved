@@ -11,6 +11,7 @@ from api.jobs import Jobs
 from api.main import app
 from api.security import answer_limit, signup_limit, upload_limit
 from precisionrag.fetch import FetchError, check_url
+from precisionrag.images import ImageStore
 from precisionrag.store import make_filter
 from precisionrag.workspaces import KEY_PREFIX, Registry, clean_name
 
@@ -28,7 +29,8 @@ def env(tmp_path, monkeypatch):
                                                                   "chunks": 1, "text": text, "workspace": wid}
     docs.stats.return_value = {"documents": 2, "parts": 5}
     retr = MagicMock()
-    v1.STATE.update(registry=Registry(tmp_path / "ws.sqlite"), docs=docs, retriever=retr, jobs=Jobs())
+    v1.STATE.update(registry=Registry(tmp_path / "ws.sqlite"), docs=docs, retriever=retr, jobs=Jobs(),
+                    images=ImageStore(tmp_path / "files"))
     for lim in (answer_limit, signup_limit, upload_limit):
         lim.hits.clear()
     yield v1.STATE
