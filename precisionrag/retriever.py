@@ -38,6 +38,9 @@ class Hit:
     dense_rank: int | None = None
     bm25_rank: int | None = None
     fused_score: float | None = None
+    title: str | None = None          # uploaded documents: file title, chunk number, total chunks
+    chunk: int | None = None
+    n_chunks: int | None = None
 
 
 @dataclass
@@ -57,7 +60,8 @@ def _hit(rank, point, score, **kw) -> Hit:
     return Hit(rank=rank, passage_id=p.get("passage_id"), doc_id=p.get("doc_id", str(point.id)), text=p.get("text", ""),
                score=float(score), source=p.get("source", ""), category=p.get("category", ""),
                version=p.get("version", 1), topic=p.get("topic"), source_type=p.get("source_type"),
-               corpus=p.get("corpus"), updated_at=p.get("updated_at"), **kw)
+               corpus=p.get("corpus"), updated_at=p.get("updated_at"), title=p.get("title"), chunk=p.get("chunk"),
+               n_chunks=p.get("n_chunks"), **kw)
 
 
 def answerable_check(hits: list[Hit], threshold: float | None) -> dict:
