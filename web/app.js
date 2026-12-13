@@ -1,15 +1,19 @@
-/* PrecisionRAG web app: landing page, workspace sign-up / sign-in, and the app (Ask, Library, Settings).
-   Plain JS, no build step. Talks only to the /v1 API with the workspace key kept in this browser. */
+/* PrecisionRAG web app: landing page, accounts (sign up, sign in, invitations), and the app (Ask, Library,
+   Settings, Account). Plain JS, no build step. Talks only to the /v1 API with a sign-in token kept in this browser. */
 "use strict";
 
 const $root = document.getElementById("root");
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ls = (k, v) => (v === undefined ? localStorage.getItem(k) || "" : v ? localStorage.setItem(k, v) : localStorage.removeItem(k));
 const store = {
-  get key() { return localStorage.getItem("prag-key") || ""; },
-  set key(v) { v ? localStorage.setItem("prag-key", v) : localStorage.removeItem("prag-key"); },
+  get session() { return ls("prag-session"); }, set session(v) { ls("prag-session", v); },
+  get wsId() { return ls("prag-ws"); }, set wsId(v) { ls("prag-ws", v); },
+  get oldKey() { return ls("prag-key"); }, set oldKey(v) { ls("prag-key", v); },   // from before accounts existed
 };
-const S = { cfg: null, ws: null, docs: null, jobs: [], filter: "", chat: [], busy: false, addTab: "files" };
+const S = { cfg: null, me: null, ws: null, docs: null, jobs: [], filter: "", chat: [], busy: false, addTab: "files" };
+const RANKS = { viewer: 0, editor: 1, admin: 2 };
+const can = (role) => (RANKS[S.ws?.role] ?? -1) >= RANKS[role];
 
 const I = {
   ask: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>',
@@ -27,16 +31,20 @@ const I = {
   quote: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h4v4c0 3-2 5-4 6M15 7h4v4c0 3-2 5-4 6"/></svg>',
   shield: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>',
   camera: '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg>',
+  user: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
+  chev: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 10 5 5 5-5"/></svg>',
+  plus: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   copy: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
 };
 
 /* ------------------------------------------------------------------ helpers */
+const authHeaders = () => ({ ...(store.session ? { Authorization: `Bearer ${store.session}` } : {}),
+  ...(store.wsId ? { "X-Workspace": store.wsId } : {}) });
 async function api(path, opts = {}) {
-  const headers = { ...(opts.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
-    ...(store.key ? { "X-API-Key": store.key } : {}), ...(opts.headers || {}) };
+  const headers = { ...(opts.body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...authHeaders(), ...(opts.headers || {}) };
   const r = await fetch(path, { ...opts, headers });
   const body = await r.json().catch(() => ({}));
-  if (r.status === 401 && store.key && !opts.noAuthRedirect) { signOut("Your key is no longer valid. Sign in again."); throw new Error("signed out"); }
+  if (r.status === 401 && store.session && !opts.noAuthRedirect) { signOut(body.detail || "Please sign in again."); throw new Error("signed out"); }
   if (!r.ok) {
     const d = body.detail;
     throw new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join("; ") : `Request failed (${r.status})`);
@@ -68,7 +76,7 @@ async function config() { return S.cfg || (S.cfg = await api("/config").catch(()
 const photoCache = new Map();          // document id -> object URL of its stored photo
 async function photoURL(id) {
   if (!photoCache.has(id)) {
-    photoCache.set(id, fetch(`/v1/documents/${encodeURIComponent(id)}/image`, { headers: { "X-API-Key": store.key } })
+    photoCache.set(id, fetch(`/v1/documents/${encodeURIComponent(id)}/image`, { headers: authHeaders() })
       .then((r) => (r.ok ? r.blob() : null)).then((b) => (b ? URL.createObjectURL(b) : null)).catch(() => null));
   }
   return photoCache.get(id);
@@ -132,13 +140,16 @@ function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.
 const toggleTheme = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 
 /* ------------------------------------------------------------------ router */
-const routes = { "": landing, start: start, signin: signin, ask: () => app("ask"), library: () => app("library"), settings: () => app("settings") };
+const APP_PAGES = ["ask", "library", "settings", "account", "new"];
+const routes = { "": landing, signup: () => signupPage(), login: loginPage, start: () => signupPage(), signin: loginPage, join: joinPage };
+APP_PAGES.forEach((p) => { routes[p] = () => app(p); });
 function go(path) { location.hash = "#/" + path; }
 async function render() {
-  const path = location.hash.replace(/^#\/?/, "").split("?")[0];
+  const [path, arg] = location.hash.replace(/^#\/?/, "").split("?")[0].split("/");
   const fn = routes[path] ?? landing;
-  if (["ask", "library", "settings"].includes(path) && !store.key) return go("signin");
-  await fn();
+  if (APP_PAGES.includes(path) && !store.session) return go("login");
+  document.getElementById("drawer")?.classList.remove("open");
+  await fn(arg);
   revealOnScroll();
 }
 window.addEventListener("hashchange", render);
@@ -148,20 +159,20 @@ const logo = (href = "#/") => `<a class="logo" href="${href}"><span class="logo-
 
 async function landing() {
   document.title = "PrecisionRAG · answers from your company's documents";
-  const signedIn = !!store.key;
+  const signedIn = !!store.session;
   $root.innerHTML = `
   <header class="site-nav"><div class="wrap">
     ${logo()}
     <nav class="pill-nav glass" aria-label="Sections"><a href="#how">How it works</a><a href="#trust">Trust</a><a href="#api">API</a></nav>
-    <div class="nav-cta">${signedIn ? `<a class="btn" href="#/ask">Open workspace</a>`
-      : `<a class="btn ghost sm" href="#/signin">Sign in</a><a class="btn sm" href="#/start">Create workspace</a>`}</div>
+    <div class="nav-cta">${signedIn ? `<a class="btn" href="#/ask">Open the app</a>`
+      : `<a class="btn ghost sm" href="#/login">Sign in</a><a class="btn sm" href="#/signup">Get started</a>`}</div>
   </div></header>
 
   <section class="hero"><div class="wrap">
     <span class="eyebrow">Retrieval-augmented answers for teams</span>
     <h1>Your company's knowledge, <em>answered with sources.</em></h1>
     <p class="lede">Add your policies, manuals, help pages and notes. Your team asks questions in plain language and gets answers that quote the exact passage. If the answer isn't in your documents, it says so.</p>
-    <div class="ctas"><a class="btn lg" href="#/${signedIn ? "ask" : "start"}">${signedIn ? "Open your workspace" : "Create a free workspace"}</a><a class="btn ghost lg" href="#how">See how it works</a></div>
+    <div class="ctas"><a class="btn lg" href="#/${signedIn ? "ask" : "signup"}">${signedIn ? "Open your workspace" : "Get started free"}</a><a class="btn ghost lg" href="#how">See how it works</a></div>
   </div>
   <div class="hero-stage">
     <div class="lens" aria-hidden="true"><div class="rimlight"></div><div class="body"></div><div class="glint"></div></div>
@@ -227,7 +238,7 @@ curl -X POST ${esc(location.origin)}/v1/ask \\
 
   <section class="final"><div class="wrap">
     <h2 class="reveal" style="font-weight:300;font-size:clamp(34px,5vw,60px);letter-spacing:-.05em;max-width:820px">Give your team answers they can check.</h2>
-    <div class="reveal" style="margin-top:30px"><a class="btn lg" href="#/${signedIn ? "ask" : "start"}">${signedIn ? "Open your workspace" : "Create a free workspace"}</a></div>
+    <div class="reveal" style="margin-top:30px"><a class="btn lg" href="#/${signedIn ? "ask" : "signup"}">${signedIn ? "Open your workspace" : "Get started free"}</a></div>
   </div></section>
   <footer class="site-foot"><div class="wrap"><span>PrecisionRAG</span><span>Hybrid search · cross-encoder re-ranking · cited answers</span></div></footer>`;
   demoLoop();
@@ -255,92 +266,157 @@ async function demoLoop() {
   }
 }
 
-/* ================================================================== AUTH */
-async function start() {
+/* ================================================================== ACCOUNTS */
+const authCard = (inner) => `<div class="auth"><div class="auth-card glass rim view-in">${logo()}${inner}</div></div>`;
+const pwField = (label = "Password", name = "password", auto = "new-password") =>
+  `<label class="field">${label}<span class="pw"><input class="input" type="password" name="${name}" required minlength="${auto === "new-password" ? 8 : 1}" maxlength="200" autocomplete="${auto}"><button type="button" class="icon-btn" data-peek aria-label="Show password">Show</button></span></label>`;
+function wirePeek(root) {
+  root.querySelectorAll("[data-peek]").forEach((b) => b.onclick = () => {
+    const i = b.previousElementSibling; i.type = i.type === "password" ? "text" : "password"; b.textContent = i.type === "password" ? "Show" : "Hide";
+  });
+}
+async function busy(btn, label, fn) {
+  const old = btn.innerHTML; btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${label}`;
+  try { return await fn(); } finally { if (document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = old; } }
+}
+function signedIn(r, landingPage = "ask") {
+  store.session = r.token; S.me = { user: r.user, workspaces: r.workspaces };
+  const first = r.workspaces.find((w) => w.id === store.wsId) || r.workspaces[0];
+  store.wsId = first?.id || ""; S.ws = null;
+  go(first ? landingPage : "new");
+}
+
+async function signupPage(invite) {
   const cfg = await config();
-  if (store.key) return go("ask");
-  $root.innerHTML = `<div class="auth"><div class="auth-card glass rim view-in">
-    ${logo()}
-    <h1>Create your workspace</h1>
-    <p>A private space for your company's documents. You'll get a key that opens it. Keep it like a password.</p>
-    ${cfg.signup === "closed" ? `<div class="notice">New workspaces are turned off on this server. Ask its administrator for a key, then <a href="#/signin">sign in</a>.</div>` : `
+  if (store.session && !invite) return go("ask");
+  const inv = invite ? await api(`/v1/invites/${encodeURIComponent(invite)}`).catch(() => null) : null;
+  const claim = !inv && store.oldKey;
+  const closed = !inv && !claim && cfg.signup === "closed";
+  $root.innerHTML = authCard(`
+    <h1>${inv ? `Join ${esc(inv.workspace)}` : "Create your account"}</h1>
+    <p>${inv ? `You've been invited as <b>${esc(inv.role)}</b>. Create an account to join.` : claim ? "Your earlier workspace in this browser will be added to your new account." : "Set up a private workspace for your company's documents. You can invite your team next."}</p>
+    ${invite && !inv ? `<div class="notice">This invitation link has expired or was withdrawn. Ask for a new one.</div>` : closed ? `<div class="notice">New workspaces are turned off on this server. Ask a workspace admin for an invitation link.</div>` : `
     <form id="f">
-      <label class="field">Company or team name<input class="input" name="name" required minlength="2" maxlength="80" placeholder="e.g. Northwind Travel" autocomplete="organization"></label>
-      ${cfg.signup === "token" ? `<label class="field">Invitation code<input class="input" name="code" required autocomplete="off"></label>` : ""}
-      <button class="btn lg" type="submit">Create workspace</button>
-      <span class="hint">Already have one? <a href="#/signin">Sign in with your key</a></span>
-    </form>`}
-  </div></div>`;
+      <label class="field">Your name<input class="input" name="name" required maxlength="80" autocomplete="name"></label>
+      <label class="field">Work email<input class="input" name="email" type="email" required autocomplete="email"></label>
+      ${pwField('Password <span class="hint">at least 8 characters</span>')}
+      ${inv || claim ? "" : `<label class="field">Company or team name<input class="input" name="ws" required minlength="2" maxlength="80" placeholder="e.g. Northwind Travel" autocomplete="organization"></label>`}
+      ${!inv && !claim && cfg.signup === "token" ? `<label class="field">Invitation code<input class="input" name="code" required autocomplete="off"></label>` : ""}
+      <button class="btn lg" type="submit">${inv ? "Create account and join" : "Create account"}</button>
+      <span class="hint">Already have an account? <a href="#/login" id="to-login">Sign in</a></span>
+    </form>`}`);
   const f = document.getElementById("f");
   if (!f) return;
-  f.name.focus();
-  f.onsubmit = async (e) => {
+  wirePeek(f);
+  document.getElementById("to-login").onclick = (e) => { if (invite) sessionStorage.setItem("prag-invite", invite); };
+  f.elements.name.focus();
+  f.onsubmit = (e) => {
     e.preventDefault();
-    const b = f.querySelector("button"); b.disabled = true; b.innerHTML = '<span class="spin"></span> Creating…';
-    try {
-      const r = await api("/v1/workspaces", { method: "POST", body: JSON.stringify({ name: f.name.value }),
-        headers: f.code ? { "X-Signup-Token": f.code.value } : {} });
-      showNewKey(r.workspace, r.api_key);
-    } catch (err) { toast(err.message, "bad"); b.disabled = false; b.textContent = "Create workspace"; }
+    const v = (n) => f.elements[n]?.value;
+    busy(f.querySelector("button[type=submit]"), "Creating…", async () => {
+      try {
+        const r = await api("/v1/auth/signup", { method: "POST", noAuthRedirect: true, headers: v("code") ? { "X-Signup-Token": v("code") } : {},
+          body: JSON.stringify({ name: v("name"), email: v("email"), password: v("password"),
+            ...(inv ? { invite } : claim ? { workspace_key: store.oldKey } : { workspace_name: v("ws") }) }) });
+        if (claim) store.oldKey = "";
+        signedIn(r, inv || claim ? "ask" : "library");
+        toast(inv ? `Welcome to ${inv.workspace}` : "Your account is ready", "good");
+      } catch (err) { toast(err.message, "bad"); }
+    });
   };
 }
 
-function showNewKey(ws, key, rotated = false) {
-  $root.innerHTML = `<div class="auth"><div class="auth-card glass rim view-in">
-    ${logo()}
-    <h1>${rotated ? "Your new key" : `${esc(ws.name)} is ready`}</h1>
-    <p>This key opens your workspace from any browser, and works with the API. It is shown <b>only once</b>; we store just a fingerprint of it.</p>
-    <div class="keybox"><span id="k">${esc(key)}</span><button class="btn soft sm" id="cp" type="button">${I.copy} Copy</button></div>
-    <div class="notice" style="margin-top:14px">Save it in your password manager now. If you lose it, nobody can recover it.</div>
-    <label class="field" style="flex-direction:row;align-items:center;gap:10px;margin-top:18px"><input type="checkbox" id="ok"> I have saved my key</label>
-    <button class="btn lg" id="go" type="button" disabled style="width:100%;margin-top:16px">${rotated ? "Back to settings" : "Open my workspace"}</button>
-  </div></div>`;
-  store.key = key;
-  document.getElementById("cp").onclick = () => copy(key, "Key copied");
-  document.getElementById("ok").onchange = (e) => { document.getElementById("go").disabled = !e.target.checked; };
-  document.getElementById("go").onclick = () => { S.ws = null; go(rotated ? "settings" : "library"); };
-}
-
-async function signin() {
-  if (store.key) return go("ask");
-  $root.innerHTML = `<div class="auth"><div class="auth-card glass rim view-in">
-    ${logo()}
-    <h1>Sign in</h1>
-    <p>Paste your workspace key. It stays in this browser and is sent only to this server.</p>
-    <form id="f"><label class="field">Workspace key<input class="input" name="key" required autocomplete="off" spellcheck="false" placeholder="prag_…" style="font-family:var(--mono)"></label>
-      <button class="btn lg" type="submit">Open workspace</button>
-      <span class="hint">New here? <a href="#/start">Create a workspace</a></span></form>
-  </div></div>`;
+async function loginPage() {
+  if (store.session) return go("ask");
+  $root.innerHTML = authCard(`
+    <h1>Welcome back</h1><p>Sign in to your workspaces.</p>
+    <form id="f"><label class="field">Email<input class="input" name="email" type="email" required autocomplete="email"></label>
+      ${pwField("Password", "password", "current-password")}
+      <button class="btn lg" type="submit">Sign in</button>
+      <span class="hint">New here? <a href="#/signup">Create an account</a>. Forgot your password? Contact the administrator of this server.</span></form>`);
   const f = document.getElementById("f");
-  f.key.focus();
-  f.onsubmit = async (e) => {
+  wirePeek(f);
+  f.elements.email.focus();
+  f.onsubmit = (e) => {
     e.preventDefault();
-    const key = f.key.value.trim();
-    try {
-      const ws = await api("/v1/workspace", { headers: { "X-API-Key": key }, noAuthRedirect: true });
-      store.key = key; S.ws = ws; go("ask"); toast(`Welcome back to ${ws.name}`, "good");
-    } catch { toast("That key doesn't open any workspace on this server.", "bad"); }
+    busy(f.querySelector("button[type=submit]"), "Signing in…", async () => {
+      try {
+        const r = await api("/v1/auth/login", { method: "POST", noAuthRedirect: true, body: JSON.stringify({ email: f.elements.email.value, password: f.elements.password.value }) });
+        const invite = sessionStorage.getItem("prag-invite");
+        if (invite) { sessionStorage.removeItem("prag-invite"); store.session = r.token; return go(`join/${invite}`); }
+        signedIn(r);
+      } catch (err) { toast(err.message, "bad"); f.elements.password.select(); }
+    });
   };
+}
+
+async function joinPage(invite) {
+  if (!invite) return go("");
+  if (!store.session) return signupPage(invite);
+  let inv;
+  try { inv = await api(`/v1/invites/${encodeURIComponent(invite)}`); }
+  catch (e) { $root.innerHTML = authCard(`<h1>Invitation not valid</h1><p>${esc(e.message)}</p><a class="btn" href="#/ask">Go to my workspaces</a>`); return; }
+  $root.innerHTML = authCard(`<h1>Join ${esc(inv.workspace)}</h1><p>You've been invited as <b>${esc(inv.role)}</b>.</p>
+    <button class="btn lg" id="acc" type="button" style="width:100%">Join workspace</button>`);
+  document.getElementById("acc").onclick = (e) => busy(e.target, "Joining…", async () => {
+    try {
+      const r = await post(`/v1/invites/${encodeURIComponent(invite)}/accept`, {});
+      store.wsId = r.workspace.id; S.ws = null; S.me = null; go("ask");
+      toast(`You joined ${r.workspace.name}`, "good");
+    } catch (err) { toast(err.message, "bad"); }
+  });
+}
+
+function showNewKey(key) {
+  $root.innerHTML = authCard(`
+    <h1>Your API key</h1>
+    <p>Use it to connect other tools (a help desk, an intranet, a chat bot) to <b>${esc(S.ws.name)}</b>. It acts as an admin of this workspace. It is shown <b>only once</b>; only a fingerprint is stored.</p>
+    <div class="keybox"><span>${esc(key)}</span><button class="btn soft sm" id="cp" type="button">${I.copy} Copy</button></div>
+    <div class="notice" style="margin-top:14px">Keep it secret, like a password. Any earlier key has stopped working.</div>
+    <button class="btn lg" id="go" type="button" style="width:100%;margin-top:18px">Back to settings</button>`);
+  document.getElementById("cp").onclick = () => copy(key, "Key copied");
+  document.getElementById("go").onclick = () => { S.ws = null; app("settings"); };
 }
 
 function signOut(msg) {
-  store.key = ""; Object.assign(S, { ws: null, docs: null, jobs: [], chat: [] });
+  const token = store.session;
+  store.session = ""; Object.assign(S, { me: null, ws: null, docs: null, jobs: [], chat: [] });
+  photoCache.clear();
+  if (token && !msg) fetch("/v1/auth/logout", { method: "POST", headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
   if (msg) toast(msg, "bad");
   go("");
 }
 
 /* ================================================================== APP SHELL */
+async function loadMe() {
+  S.me = await api("/v1/me");
+  if (!S.me.workspaces.some((w) => w.id === store.wsId)) store.wsId = S.me.workspaces[0]?.id || "";
+}
 async function app(page) {
-  if (!S.ws) {
-    try { S.ws = await api("/v1/workspace"); } catch { return; }
-    S.chat = JSON.parse(localStorage.getItem(`prag-chat-${S.ws.id}`) || "[]");
+  try {
+    if (!S.me) await loadMe();
+    if (page !== "new" && page !== "account" && !store.wsId) return go("new");
+    if (store.wsId && (!S.ws || S.ws.id !== store.wsId)) {
+      S.ws = await api("/v1/workspace"); S.docs = null; S.jobs = [];
+      S.chat = JSON.parse(localStorage.getItem(`prag-chat-${S.ws.id}`) || "[]");
+    }
+  } catch (e) {
+    if (e.message === "signed out") return;
+    if (/not a member|not found/i.test(e.message)) { store.wsId = ""; S.me = null; S.ws = null; return app(page); }
+    $root.innerHTML = authCard(`<h1>Can't reach the server</h1><p>${esc(e.message)}</p><button class="btn" type="button" onclick="location.reload()">Try again</button>`);
+    return;
   }
   const nav = (id, label, icon, count = "") => `<a class="nav ${page === id ? "on" : ""}" href="#/${id}">${icon}<span>${label}</span>${count !== "" ? `<span class="count">${count}</span>` : ""}</a>`;
+  const ws = store.wsId ? S.ws : null, u = S.me.user;
   $root.innerHTML = `<div class="app" id="app">
     <aside class="side"><div class="side-inner glass">
-      <div class="ws-name">${logo("#/ask")}<b title="${esc(S.ws.name)}">${esc(S.ws.name)}</b><span>${esc(S.ws.id)}</span></div>
-      ${nav("ask", "Ask", I.ask)}${nav("library", "Library", I.lib, S.ws.documents ?? "")}${nav("settings", "Settings", I.cog)}
-      <div class="side-foot"><span class="who">Workspace key in this browser</span>
+      <div class="ws-name">${logo("#/ask")}
+        ${ws ? `<button class="ws-switch" id="wsw" type="button" aria-haspopup="true"><span><b title="${esc(ws.name)}">${esc(ws.name)}</b><span>${esc(ws.role)}</span></span>${I.chev}</button>`
+          : `<button class="ws-switch" id="wsw" type="button"><span><b>Your workspaces</b><span>${S.me.workspaces.length}</span></span>${I.chev}</button>`}
+        <div class="ws-menu glass" id="wsm" hidden>${S.me.workspaces.map((w) => `<button type="button" data-ws="${esc(w.id)}" class="${w.id === ws?.id ? "on" : ""}"><b>${esc(w.name)}</b><span>${esc(w.role)}</span></button>`).join("")}
+          <a href="#/new" class="new">${I.plus} New workspace</a></div></div>
+      ${ws ? nav("ask", "Ask", I.ask) + nav("library", "Library", I.lib, ws.documents ?? "") + nav("settings", "Settings", I.cog) : ""}
+      <div class="side-foot"><a class="who" href="#/account" title="Your account">${I.user}<span><b>${esc(u.name)}</b><span>${esc(u.email)}</span></span></a>
         <button class="icon-btn" id="theme" title="Light / dark" aria-label="Switch light or dark">${I.moon}</button>
         <button class="icon-btn" id="out" title="Sign out" aria-label="Sign out">${I.out}</button></div>
     </div></aside>
@@ -348,14 +424,77 @@ async function app(page) {
       <div id="page" class="view-in" style="display:flex;flex-direction:column;flex:1"></div></main>
   </div>`;
   document.getElementById("theme").onclick = toggleTheme;
-  document.getElementById("out").onclick = () => { if (confirm("Sign out of this workspace in this browser? You'll need the key to come back.")) signOut(); };
+  document.getElementById("out").onclick = () => signOut();
   document.getElementById("menu").onclick = () => document.getElementById("app").classList.toggle("menu");
+  const sw = document.getElementById("wsw"), menu = document.getElementById("wsm");
+  sw.onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; if (!menu.hidden) document.addEventListener("click", () => { menu.hidden = true; }, { once: true }); };
+  menu.querySelectorAll("[data-ws]").forEach((b) => b.onclick = () => {
+    store.wsId = b.dataset.ws; S.ws = null;
+    const next = page === "new" || page === "account" ? "ask" : page;
+    location.hash === `#/${next}` ? app(next) : go(next);
+  });
   const el = document.getElementById("page");
-  document.title = `${page[0].toUpperCase() + page.slice(1)} · ${S.ws.name}`;
-  await ({ ask: askPage, library: libraryPage, settings: settingsPage })[page](el);
+  const titles = { ask: "Ask", library: "Library", settings: "Settings", account: "Your account", new: "New workspace" };
+  document.title = `${titles[page]}${ws ? ` · ${ws.name}` : ""}`;
+  await ({ ask: askPage, library: libraryPage, settings: settingsPage, account: accountPage, new: newWorkspacePage })[page](el);
 }
 async function refreshWs() {
   try { S.ws = await api("/v1/workspace"); const c = document.querySelector('a.nav[href="#/library"] .count'); if (c) c.textContent = S.ws.documents; } catch { /* signed out */ }
+}
+
+async function newWorkspacePage(el) {
+  const cfg = await config(), first = !S.me.workspaces.length;
+  el.innerHTML = `<div class="page-head"><div><span class="eyebrow">Workspaces</span><h1>${first ? "Create your first workspace" : "New workspace"}</h1>
+    <p>A workspace holds one company's or team's documents. Members only see the workspaces they belong to.</p></div></div>
+    <section class="panel glass rim" style="max-width:560px">${cfg.signup === "closed" ? `<div class="notice">New workspaces are turned off on this server. Ask an admin for an invitation link.</div>` : `
+      <form class="stack" id="nw"><label class="field">Company or team name<input class="input" name="name" required minlength="2" maxlength="80" placeholder="e.g. Northwind Travel"></label>
+      ${cfg.signup === "token" ? `<label class="field">Invitation code<input class="input" name="code" required autocomplete="off"></label>` : ""}
+      <div><button class="btn" type="submit">Create workspace</button></div></form>`}</section>`;
+  const f = document.getElementById("nw");
+  if (!f) return;
+  f.elements.name.focus();
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    busy(f.querySelector("button"), "Creating…", async () => {
+      try {
+        const r = await api("/v1/workspaces", { method: "POST", body: JSON.stringify({ name: f.elements.name.value }), headers: f.elements.code ? { "X-Signup-Token": f.elements.code.value } : {} });
+        store.wsId = r.workspace.id; S.me = null; S.ws = null; go("library"); toast(`${r.workspace.name} is ready. Add your first documents.`, "good");
+      } catch (err) { toast(err.message, "bad"); }
+    });
+  };
+}
+
+async function accountPage(el) {
+  const u = S.me.user;
+  el.innerHTML = `<div class="page-head"><div><span class="eyebrow">Your account</span><h1>${esc(u.name)}</h1><p>${esc(u.email)} · member of ${S.me.workspaces.length} workspace${S.me.workspaces.length === 1 ? "" : "s"}</p></div></div>
+  <div class="set-grid">
+    <section class="panel glass rim"><h2>Your name</h2>
+      <form class="set-row" id="nm" style="margin-top:14px"><label class="field">Name<input class="input" name="name" required maxlength="80" value="${esc(u.name)}"></label><button class="btn" type="submit">Save</button></form></section>
+    <section class="panel glass rim"><h2>Password</h2>
+      <form class="stack" id="pw" style="margin-top:14px">${pwField("Current password", "current", "current-password")}${pwField('New password <span class="hint">at least 8 characters</span>', "password")}
+        <div><button class="btn" type="submit">Change password</button></div><span class="hint">Your other devices will be signed out.</span></form></section>
+    <section class="panel glass rim danger-zone"><h2>Delete your account</h2>
+      <p class="hint" style="margin:6px 0 14px">Removes you from every workspace. Workspaces you share stay with their other members. This cannot be undone.</p>
+      <form class="set-row" id="da">${pwField("Your password", "password", "current-password")}<button class="btn danger" type="submit">Delete my account</button></form></section>
+  </div>`;
+  wirePeek(el);
+  document.getElementById("nm").onsubmit = async (e) => {
+    e.preventDefault();
+    try { S.me.user = (await api("/v1/me", { method: "PATCH", body: JSON.stringify({ name: e.target.elements.name.value }) })).user; toast("Name saved", "good"); app("account"); }
+    catch (err) { toast(err.message, "bad"); }
+  };
+  document.getElementById("pw").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    try { await api("/v1/me", { method: "PATCH", body: JSON.stringify({ password: f.password.value, current_password: f.current.value }) }); e.target.reset(); toast("Password changed", "good"); }
+    catch (err) { toast(err.message, "bad"); }
+  };
+  document.getElementById("da").onsubmit = async (e) => {
+    e.preventDefault();
+    if (!confirm("Delete your account for good?")) return;
+    try { await api("/v1/me", { method: "DELETE", body: JSON.stringify({ password: e.target.elements.password.value }) }); store.session = ""; S.me = null; go(""); toast("Your account was deleted", "good"); }
+    catch (err) { toast(err.message, "bad"); }
+  };
 }
 
 /* ================================================================== ASK */
@@ -506,7 +645,8 @@ async function libraryPage(el) {
   el.innerHTML = `<div class="page-head"><div><span class="eyebrow">Library</span><h1>Your documents</h1>
       <p>Documents and photos here can be searched and quoted on the Ask page. Adding one with the same name again replaces the old version.</p></div></div>
     <div class="lib-grid">
-      <section class="panel glass rim"><h2>Add data</h2>
+      ${can("editor") ? "" : `<section class="panel glass rim"><h2>Add data</h2><p class="hint" style="margin-top:10px">You can read and ask questions in ${esc(S.ws.name)}. To add or remove documents you need editor rights: ask an admin of this workspace.</p></section>`}
+      <section class="panel glass rim" ${can("editor") ? "" : "hidden"}><h2>Add data</h2>
         <div class="seg add-tabs" id="tabs" role="tablist">${[["files", "Files"], ["url", "Web page"], ["text", "Text"]].map(([k, l]) =>
           `<button type="button" role="tab" data-tab="${k}" class="${S.addTab === k ? "on" : ""}">${l}</button>`).join("")}</div>
         <div id="add"></div></section>
@@ -584,6 +724,7 @@ function paintDocs() {
   const all = S.docs || [], f = S.filter.toLowerCase();
   const docs = f ? all.filter((d) => `${d.title} ${d.filename || ""} ${d.url || ""}`.toLowerCase().includes(f)) : all;
   if (!all.length) {
+    if (!can("editor")) { box.innerHTML = `<div class="empty"><b>No documents yet</b>An editor or admin of this workspace can add them.</div>`; return; }
     box.innerHTML = `<div class="empty"><b>No documents yet</b>Add files, a web page or some text above.<br>
       <button class="btn ghost sm" id="samples" type="button" style="margin-top:16px">Or try 5 sample company policies</button></div>`;
     document.getElementById("samples").onclick = async (e) => {
@@ -653,13 +794,13 @@ async function openDoc(id) {
         <p class="hint" style="margin:8px 0 0">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">${esc(d.url)}</a> · ` : d.filename ? esc(d.filename) + " · " : ""}version ${d.version} · updated ${ago(d.updated_at)}</p></div>
         <button class="icon-btn" data-close aria-label="Close">${I.x}</button></div>
       ${d.photo ? `<img class="drawer-photo" data-photo="${esc(id)}" alt="${esc(d.title)}">` : ""}
-      <div style="display:flex;gap:8px;margin-top:18px"><button class="btn sm" id="d-ask" type="button">Ask about this</button><button class="btn danger sm" id="d-del" type="button">Delete</button></div>
+      <div style="display:flex;gap:8px;margin-top:18px"><button class="btn sm" id="d-ask" type="button">Ask about this</button>${can("editor") ? `<button class="btn danger sm" id="d-del" type="button">Delete</button>` : ""}</div>
       ${d.history.length > 1 ? `<div class="sources-label" style="margin-top:24px">History</div><ul class="timeline">${d.history.slice().reverse().map((h) => `<li>${esc(h.action)} · version ${h.version ?? "–"} · ${ago(h.at)}</li>`).join("")}</ul>` : ""}
       <div class="sources-label" style="margin-top:24px">${d.photo ? "What the AI saw in this photo (this is what is searched)" : `What is searchable · ${d.parts.length} part${d.parts.length === 1 ? "" : "s"}`}</div>
       ${d.parts.map((p) => `<div class="part">${d.photo ? "" : `<b>PART ${p.part}</b>`}${esc(p.text)}</div>`).join("")}`;
     loadPhotos(panel);
     document.getElementById("d-ask").onclick = () => { closeDrawer(); go("ask"); setTimeout(() => { const t = document.getElementById("cq"); if (t) { t.value = `According to "${d.title}", `; t.dispatchEvent(new Event("input")); t.focus(); } }, 300); };
-    document.getElementById("d-del").onclick = async (e) => {
+    if (can("editor")) document.getElementById("d-del").onclick = async (e) => {
       if (!confirm(`Delete “${d.title}”? It will no longer be searchable or quoted. This cannot be undone.`)) return;
       e.target.disabled = true;
       try { await api(`/v1/documents/${encodeURIComponent(id)}`, { method: "DELETE" }); forgetPhoto(id); toast(`Deleted ${d.title}`, "good"); closeDrawer(); await refreshWs(); loadDocs(); }
@@ -671,44 +812,89 @@ async function openDoc(id) {
 /* ================================================================== SETTINGS */
 async function settingsPage(el) {
   await refreshWs();
-  const ws = S.ws, origin = location.origin;
-  el.innerHTML = `<div class="page-head"><div><span class="eyebrow">Settings</span><h1>${esc(ws.name)}</h1><p>Created ${ago(ws.created_at)} · ${ws.documents} documents · ${ws.parts} searchable parts</p></div></div>
+  const ws = S.ws, origin = location.origin, admin = can("admin"), me = S.me.user;
+  const [{ members, roles }, invites] = await Promise.all([api("/v1/workspace/members"), admin ? api("/v1/workspace/invites").then((r) => r.invites) : []]);
+  const roleHelp = { viewer: "reads and asks", editor: "also adds and deletes documents", admin: "also manages members, invitations and the workspace" };
+  el.innerHTML = `<div class="page-head"><div><span class="eyebrow">Settings</span><h1>${esc(ws.name)}</h1><p>Created ${ago(ws.created_at)} · ${ws.documents} documents · ${members.length} member${members.length === 1 ? "" : "s"} · you are ${esc(ws.role)}</p></div></div>
   <div class="set-grid">
+    <section class="panel glass rim"><h2>Members</h2>
+      <div class="members">${members.map((m) => `<div class="member"><span class="av">${esc((m.name || "?")[0].toUpperCase())}</span>
+        <span class="who2"><b>${esc(m.name)}${m.id === me.id ? " (you)" : ""}</b><span>${esc(m.email)}</span></span>
+        ${admin ? `<select class="input role" data-uid="${esc(m.id)}" aria-label="Role of ${esc(m.name)}">${roles.map((r) => `<option value="${r}" ${r === m.role ? "selected" : ""}>${r}</option>`).join("")}</select>
+          <button class="icon-btn" data-rm="${esc(m.id)}" title="Remove from workspace" aria-label="Remove ${esc(m.name)}">${I.x}</button>`
+        : `<span class="chip">${esc(m.role)}</span>`}</div>`).join("") || `<p class="hint">No people yet: this workspace is used through its API key.</p>`}</div>
+      <p class="hint" style="margin-top:12px">${roles.map((r) => `<b>${r}</b> ${roleHelp[r]}`).join(" · ")}</p></section>
+    ${admin ? `<section class="panel glass rim"><h2>Invite people</h2>
+      <p class="hint" style="margin:6px 0 14px">Create a link and send it to your colleagues by email or chat. Anyone with the link can join with the role you pick, until it expires or you withdraw it.</p>
+      <form class="set-row" id="inv"><label class="field">Role<select class="input" name="role">${roles.map((r) => `<option value="${r}" ${r === "editor" ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+        <label class="field">Valid for<select class="input" name="days"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></label>
+        <button class="btn" type="submit">Create invitation link</button></form>
+      <div id="newlink"></div>
+      ${invites.length ? `<div class="sources-label" style="margin-top:18px">Active links</div><div class="members">${invites.map((i) => `<div class="member"><span class="chip">${esc(i.role)}</span>
+        <span class="who2"><b>Created ${ago(i.created_at)}</b><span>expires ${new Date(i.expires_at).toLocaleDateString()} · used ${i.uses} time${i.uses === 1 ? "" : "s"}</span></span>
+        <button class="btn ghost sm" data-revoke="${esc(i.id)}" type="button">Withdraw</button></div>`).join("")}</div>` : ""}</section>
     <section class="panel glass rim"><h2>Workspace name</h2>
       <form class="set-row" id="rn" style="margin-top:14px"><label class="field">Name<input class="input" name="name" required minlength="2" maxlength="80" value="${esc(ws.name)}"></label><button class="btn" type="submit">Save</button></form></section>
-    <section class="panel glass rim"><h2>Workspace key</h2>
-      <p class="hint" style="margin:6px 0 14px">The key opens this workspace in the app and the API. Only its fingerprint is stored on the server.</p>
+    <section class="panel glass rim"><h2>API key for integrations</h2>
+      <p class="hint" style="margin:6px 0 14px">Connect other tools to this workspace. Send the key in the <code>X-API-Key</code> header. Only a fingerprint is stored. Full reference: <a href="/docs" target="_blank" rel="noopener">${esc(origin)}/docs</a></p>
       <div class="keybox"><span>${esc(ws.key_hint)}</span><button class="btn soft sm" id="rot" type="button">Create a new key</button></div>
-      <p class="hint" style="margin-top:10px">A new key replaces the current one immediately: other browsers and integrations using the old key stop working.</p></section>
-    <section class="panel glass rim"><h2>Use the API</h2>
-      <p class="hint" style="margin:6px 0 0">Send your key in the <code>X-API-Key</code> header. Full reference: <a href="/docs" target="_blank" rel="noopener">${esc(origin)}/docs</a></p>
 <pre class="snippet"># ask
 curl -X POST ${esc(origin)}/v1/ask -H "X-API-Key: $PRAG_KEY" \\
      -H "Content-Type: application/json" -d '{"question": "How long do refunds take?"}'
 
-# upload a file
-curl -X POST ${esc(origin)}/v1/documents -H "X-API-Key: $PRAG_KEY" -F "files=@handbook.pdf"
-
-# import a web page
-curl -X POST ${esc(origin)}/v1/documents/url -H "X-API-Key: $PRAG_KEY" \\
-     -H "Content-Type: application/json" -d '{"url": "https://example.com/help/refunds"}'</pre></section>
+# upload a file or a photo
+curl -X POST ${esc(origin)}/v1/documents -H "X-API-Key: $PRAG_KEY" -F "files=@handbook.pdf"</pre></section>
     <section class="panel glass rim danger-zone"><h2>Delete workspace</h2>
-      <p class="hint" style="margin:6px 0 14px">Deletes every document, the change history in search, and the key. This cannot be undone.</p>
-      <form class="set-row" id="del"><label class="field"><span>Type <b>${esc(ws.name)}</b> to confirm</span><input class="input" name="confirm" autocomplete="off"></label><button class="btn danger" type="submit">Delete workspace</button></form></section>
+      <p class="hint" style="margin:6px 0 14px">Deletes every document and photo, all members' access, invitation links and the API key. This cannot be undone.</p>
+      <form class="set-row" id="del"><label class="field"><span>Type <b>${esc(ws.name)}</b> to confirm</span><input class="input" name="confirm" autocomplete="off"></label><button class="btn danger" type="submit">Delete workspace</button></form></section>`
+    : `<section class="panel glass rim"><h2>Leave workspace</h2>
+      <p class="hint" style="margin:6px 0 14px">You will lose access to ${esc(ws.name)} until someone invites you again.</p>
+      <button class="btn danger" id="leave" type="button">Leave ${esc(ws.name)}</button></section>`}
   </div>`;
+  const reload = (wsGone = false) => { S.me = null; S.ws = null; if (wsGone) store.wsId = ""; app(wsGone ? "ask" : "settings"); };
+  el.querySelectorAll("select.role").forEach((sel) => sel.onchange = async () => {
+    try { await api(`/v1/workspace/members/${sel.dataset.uid}`, { method: "PATCH", body: JSON.stringify({ role: sel.value }) }); toast("Role changed", "good"); }
+    catch (err) { toast(err.message, "bad"); }
+    reload();
+  });
+  el.querySelectorAll("[data-rm]").forEach((b) => b.onclick = async () => {
+    const self = b.dataset.rm === me.id;
+    if (!confirm(self ? `Leave ${ws.name}?` : "Remove this person from the workspace?")) return;
+    try { await api(`/v1/workspace/members/${b.dataset.rm}`, { method: "DELETE" }); toast(self ? "You left the workspace" : "Removed", "good"); reload(self); }
+    catch (err) { toast(err.message, "bad"); }
+  });
+  document.getElementById("leave")?.addEventListener("click", async () => {
+    if (!confirm(`Leave ${ws.name}?`)) return;
+    try { await api(`/v1/workspace/members/${me.id}`, { method: "DELETE" }); toast("You left the workspace", "good"); reload(true); }
+    catch (err) { toast(err.message, "bad"); }
+  });
+  if (!admin) return;
+  document.getElementById("inv").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const r = await post("/v1/workspace/invites", { role: e.target.elements.role.value, days: +e.target.elements.days.value });
+      const link = `${location.origin}${location.pathname}#/join/${r.token}`;
+      document.getElementById("newlink").innerHTML = `<div class="keybox" style="margin-top:14px"><span>${esc(link)}</span><button class="btn soft sm" id="cpl" type="button">${I.copy} Copy link</button></div>
+        <p class="hint" style="margin-top:8px">This link is shown once. Send it to the people you want to invite.</p>`;
+      document.getElementById("cpl").onclick = () => copy(link, "Invitation link copied");
+    } catch (err) { toast(err.message, "bad"); }
+  };
+  el.querySelectorAll("[data-revoke]").forEach((b) => b.onclick = async () => {
+    try { await api(`/v1/workspace/invites/${b.dataset.revoke}`, { method: "DELETE" }); toast("Link withdrawn", "good"); reload(); } catch (err) { toast(err.message, "bad"); }
+  });
   document.getElementById("rn").onsubmit = async (e) => {
     e.preventDefault();
-    try { S.ws = { ...S.ws, ...(await api("/v1/workspace", { method: "PATCH", body: JSON.stringify({ name: e.target.name.value }) })) }; toast("Name saved", "good"); app("settings"); }
+    try { await api("/v1/workspace", { method: "PATCH", body: JSON.stringify({ name: e.target.elements.name.value }) }); toast("Name saved", "good"); reload(); }
     catch (err) { toast(err.message, "bad"); }
   };
   document.getElementById("rot").onclick = async () => {
-    if (!confirm("Create a new key? The current key stops working everywhere straight away.")) return;
-    try { const r = await post("/v1/workspace/key", {}); showNewKey(S.ws, r.api_key, true); } catch (err) { toast(err.message, "bad"); }
+    if (!confirm("Create a new API key? Any current key stops working straight away.")) return;
+    try { const r = await post("/v1/workspace/key", {}); showNewKey(r.api_key); } catch (err) { toast(err.message, "bad"); }
   };
   document.getElementById("del").onsubmit = async (e) => {
     e.preventDefault();
-    if (e.target.confirm.value.trim() !== ws.name) return toast("Type the workspace name exactly to confirm.", "bad");
-    try { await api("/v1/workspace", { method: "DELETE" }); localStorage.removeItem(`prag-chat-${ws.id}`); signOut(); toast("Workspace deleted", "good"); }
+    if (e.target.elements.confirm.value.trim() !== ws.name) return toast("Type the workspace name exactly to confirm.", "bad");
+    try { await api("/v1/workspace", { method: "DELETE" }); localStorage.removeItem(`prag-chat-${ws.id}`); toast("Workspace deleted", "good"); reload(true); }
     catch (err) { toast(err.message, "bad"); }
   };
 }

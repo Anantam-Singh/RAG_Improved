@@ -195,9 +195,7 @@ label.field { display: flex; flex-direction: column; gap: 7px; font-size: 13px; 
 .app { display: grid; grid-template-columns: 252px minmax(0, 1fr); min-height: 100vh; }
 .side { position: sticky; top: 0; height: 100vh; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 .side-inner { border-radius: 24px; padding: 16px 12px; height: 100%; display: flex; flex-direction: column; gap: 6px; }
-.ws-name { padding: 6px 10px 16px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
-.ws-name b { display: block; font-weight: 500; font-size: 15px; letter-spacing: -.01em; margin-top: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ws-name span { font: 11.5px var(--mono); color: var(--muted); }
+.ws-name { padding: 6px 4px 14px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
 .side a.nav { display: flex; align-items: center; gap: 11px; padding: 9px 12px; border-radius: 12px; text-decoration: none; color: var(--ink-2);
               font-size: 14.5px; transition: background .2s, color .2s; position: relative; }
 .side a.nav:hover { background: var(--well); color: var(--ink); }
@@ -344,6 +342,40 @@ img[data-photo] { opacity: 0; transition: opacity .4s var(--ease); } img[data-ph
 .dock { position: sticky; bottom: 16px; display: flex; flex-direction: column; z-index: 3; }
 .dock .composer { position: relative; bottom: auto; }
 .composer.over { box-shadow: 0 0 0 2px var(--accent), var(--shadow-2); }
+
+/* accounts */
+.pw { position: relative; display: block; }
+.pw .input { padding-right: 70px; }
+.pw .icon-btn { position: absolute; right: 6px; top: 50%; translate: 0 -50%; width: auto; padding: 0 10px; font-size: 12.5px; height: 30px; }
+.ws-name { position: relative; }
+.ws-switch { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; margin-top: 14px; padding: 8px 10px; border: 0; border-radius: 12px;
+             background: var(--well); cursor: pointer; text-align: left; transition: background .2s; }
+.ws-switch:hover { background: var(--surface-2); }
+.ws-switch > span { min-width: 0; display: flex; flex-direction: column; }
+.ws-switch b { font-weight: 500; font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; }
+.ws-switch span span { font: 11.5px var(--mono); color: var(--muted); }
+.ws-menu { position: absolute; left: 0; right: 0; top: calc(100% - 10px); z-index: 20; border-radius: 16px; padding: 6px; display: flex; flex-direction: column; gap: 2px;
+           background: var(--surface-2); box-shadow: var(--shadow-2); animation: rise .25s var(--ease) both; }
+.ws-menu[hidden] { display: none; }
+.ws-menu button, .ws-menu a { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 10px; border: 0; border-radius: 10px; background: none;
+           cursor: pointer; text-align: left; font-size: 14px; text-decoration: none; color: var(--ink); }
+.ws-menu button:hover, .ws-menu a:hover, .ws-menu button.on { background: var(--well); }
+.ws-menu b { font-weight: 450; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; font-size: 14px; }
+.ws-menu span { font: 11.5px var(--mono); color: var(--muted); }
+.ws-menu .new { justify-content: flex-start; color: var(--accent); }
+.side-foot .who { display: flex; gap: 8px; align-items: center; text-decoration: none; min-width: 0; padding: 4px 6px; border-radius: 10px; flex: 1; }
+.side-foot .who:hover { background: var(--well); }
+.side-foot .who > span { display: flex; flex-direction: column; min-width: 0; }
+.side-foot .who b { font-weight: 450; color: var(--ink); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-foot .who span span { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.members { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.member { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 14px; background: var(--well); }
+.member .av { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--iris); font-weight: 500; color: #141518; flex-shrink: 0; }
+.member .who2 { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.member .who2 b { font-weight: 450; font-size: 14px; }
+.member .who2 span { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member select.role { width: auto; padding: 6px 10px; border-radius: 10px; font-size: 13px; }
+select.input { appearance: auto; }
 
 /* drawer + toasts */
 .drawer { position: fixed; inset: 0; z-index: 80; display: flex; justify-content: flex-end; pointer-events: none; }
