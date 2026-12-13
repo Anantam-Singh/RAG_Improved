@@ -13,13 +13,13 @@ import hashlib
 import os
 import re
 import secrets
-import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 from qdrant_client import models
 
+from . import db
 from .config import ROOT, get_settings
 from .store import Store
 from .updates import Updater
@@ -61,15 +61,12 @@ class Registry:
         p = Path(path or os.getenv("WORKSPACES_DB") or get_settings()["paths"].get("workspaces", "data/workspaces.sqlite"))
         self.path = p if p.is_absolute() else ROOT / p
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._conn() as c:
-            c.executescript(SCHEMA)
+        db.init(self.path, SCHEMA)
         from .accounts import Accounts
         self.accounts = Accounts(self.path)        # people, sign-ins, members and invitations (same database)
 
-    def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path)
-        c.row_factory = sqlite3.Row
-        return c
+    def _conn(self):
+        return db.connect(self.path)
 
     @staticmethod
     def _public(row) -> dict:

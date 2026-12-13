@@ -18,6 +18,8 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import db
+
 ROLES = ("viewer", "editor", "admin")
 RANK = {r: i for i, r in enumerate(ROLES)}
 SESSION_DAYS = 30
@@ -101,13 +103,10 @@ def clean_person(name: str) -> str:
 class Accounts:
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        with self._conn() as c:
-            c.executescript(SCHEMA)
+        db.init(self.path, SCHEMA)
 
-    def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path)
-        c.row_factory = sqlite3.Row
-        return c
+    def _conn(self):
+        return db.connect(self.path)
 
     @staticmethod
     def _user(row) -> dict:

@@ -7,7 +7,6 @@ Stored in a small SQLite file (Python standard library, no server): paths.change
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,12 +33,12 @@ def _path() -> Path:
     return p if p.is_absolute() else ROOT / p
 
 
-def _conn() -> sqlite3.Connection:
+def _conn():
+    from . import db
     path = _path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(path)
-    c.executescript(SCHEMA)
-    return c
+    if str(path) not in db._ready:
+        db.init(path, SCHEMA)
+    return db.connect(path, rows=False)
 
 
 def record(collection: str, doc_id: str, action: str, version: int | None, text: str | None, meta: dict | None,
