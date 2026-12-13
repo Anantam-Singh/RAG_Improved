@@ -24,3 +24,6 @@ tqdm
 httpx
 pytest
 psutil
+pypdf==7.3.1
+python-docx==1.2.0
+python-multipart
