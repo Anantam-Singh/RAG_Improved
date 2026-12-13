@@ -246,6 +246,27 @@ def add_url(body: UrlDoc, ws: dict = Depends(editor)):
     return {"jobs": [_submit(ws, "url", {"name": body.url, "doc": slug}, work)]}
 
 
+@router.post("/documents/{doc_id}/refresh", status_code=202, dependencies=[Depends(upload_limit)])
+def refresh_document(doc_id: str, ws: dict = Depends(editor)):
+    """Fetches an imported web page or PDF again from its address. If its text is unchanged nothing is re-indexed
+    (the job reports "unchanged"); otherwise it becomes a new version."""
+    from precisionrag.fetch import fetch
+    parts = STATE["docs"].get(ws["id"], doc_id)
+    if not parts:
+        raise HTTPException(404, "document not found")
+    first = parts[0]
+    if not first.get("url"):
+        raise HTTPException(400, "only documents imported from a web address can be refreshed")
+    url, title = first["url"], first.get("title") or doc_id
+
+    def work(wid=ws["id"]):
+        final, data, ext = fetch(url)
+        host = urlsplit(final).hostname or "page"
+        return _add_text(wid, doc_id, extract_text("page" + ext, data), title, source=host, url=final)
+
+    return {"jobs": [_submit(ws, "url", {"name": url, "doc": doc_id}, work)]}
+
+
 @router.get("/documents")
 def list_documents(ws: dict = Depends(workspace)):
     docs = [{**d, "photo": d.get("source") == "photo"} for d in STATE["docs"].list(ws["id"])]

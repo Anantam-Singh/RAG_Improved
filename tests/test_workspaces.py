@@ -190,3 +190,19 @@ def test_answers_are_rate_limited(monkeypatch):
 def test_a_bare_reference_list_after_the_answer_is_removed():
     assert v1.clean_answer("Up to 180 euros [1]. Not on weekends [2].\n\n[1]\n[2]") == "Up to 180 euros [1]. Not on weekends [2]."
     assert v1.clean_answer("Five days [1].") == "Five days [1]." and v1.clean_answer(None) is None
+
+
+def test_refresh_an_imported_page():
+    from unittest.mock import patch
+    ws, h = new_ws()
+    v1.STATE["docs"].get.return_value = [{"url": "https://example.com/faq", "title": "FAQ", "chunk": 0}]
+    with patch("precisionrag.fetch.fetch", return_value=("https://example.com/faq", b"<p>New answer.</p>", ".html")):
+        jobs = client.post("/v1/documents/faq/refresh", headers=h).json()["jobs"]
+        done = wait(jobs[0]["id"], h)
+    assert done["status"] == "done"
+    args = v1.STATE["docs"].add.call_args
+    assert args.args[1:4] == ("faq", "New answer.", "FAQ") and args.kwargs["url"] == "https://example.com/faq"
+    v1.STATE["docs"].get.return_value = [{"title": "Notes", "chunk": 0}]
+    assert client.post("/v1/documents/notes/refresh", headers=h).status_code == 400
+    v1.STATE["docs"].get.return_value = []
+    assert client.post("/v1/documents/nope/refresh", headers=h).status_code == 404

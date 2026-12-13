@@ -928,12 +928,21 @@ async function openDoc(id) {
         <p class="hint" style="margin:8px 0 0">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">${esc(d.url)}</a> · ` : d.filename ? esc(d.filename) + " · " : ""}version ${d.version} · updated ${ago(d.updated_at)}</p></div>
         <button class="icon-btn" data-close aria-label="Close">${I.x}</button></div>
       ${d.photo ? `<img class="drawer-photo" data-photo="${esc(id)}" alt="${esc(d.title)}">` : ""}
-      <div style="display:flex;gap:8px;margin-top:18px"><button class="btn sm" id="d-ask" type="button">Ask about this</button>${can("editor") ? `<button class="btn danger sm" id="d-del" type="button">Delete</button>` : ""}</div>
+      <div style="display:flex;gap:8px;margin-top:18px"><button class="btn sm" id="d-ask" type="button">Ask about this</button>${can("editor") && d.url ? `<button class="btn soft sm" id="d-ref" type="button">Refresh from the web</button>` : ""}${can("editor") ? `<button class="btn danger sm" id="d-del" type="button">Delete</button>` : ""}</div>
       ${d.history.length > 1 ? `<div class="sources-label" style="margin-top:24px">History</div><ul class="timeline">${d.history.slice().reverse().map((h) => `<li>${esc(h.action)} · version ${h.version ?? "–"} · ${ago(h.at)}</li>`).join("")}</ul>` : ""}
       <div class="sources-label" style="margin-top:24px">${d.photo ? "What the AI saw in this photo (this is what is searched)" : `What is searchable · ${d.parts.length} part${d.parts.length === 1 ? "" : "s"}`}</div>
       ${d.parts.map((p) => `<div class="part">${d.photo ? "" : `<b>PART ${p.part}</b>`}${esc(p.text)}</div>`).join("")}`;
     loadPhotos(panel);
     document.getElementById("d-ask").onclick = () => { closeDrawer(); go("ask"); setTimeout(() => { const t = document.getElementById("cq"); if (t) { t.value = `According to "${d.title}", `; t.dispatchEvent(new Event("input")); t.focus(); } }, 300); };
+    document.getElementById("d-ref")?.addEventListener("click", (e) => busy(e.target, "Fetching…", async () => {
+      try {
+        let j = (await post(`/v1/documents/${encodeURIComponent(id)}/refresh`, {})).jobs[0];
+        while (j.status === "queued" || j.status === "running") { await new Promise((r) => setTimeout(r, 900)); j = await api(`/v1/jobs/${j.id}`); }
+        if (j.status === "error") return toast(j.error, "bad");
+        toast(j.result?.status === "unchanged" ? "The page has not changed." : `Updated to version ${j.result?.version}.`, "good");
+        if (j.result?.status !== "unchanged") { openDoc(id); loadDocs(); }
+      } catch (err) { toast(err.message, "bad"); }
+    }));
     if (can("editor")) document.getElementById("d-del").onclick = async (e) => {
       if (!confirm(`Delete “${d.title}”? It will no longer be searchable or quoted. This cannot be undone.`)) return;
       e.target.disabled = true;
