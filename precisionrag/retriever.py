@@ -151,7 +151,10 @@ class Retriever:
             if rerank:
                 cand = fused[:depth]
                 a = time.perf_counter()
-                scores = self.reranker.score(query, [p.payload.get("text", "") for p, _ in cand])
+                def rr_text(pl: dict) -> str:   # workspace documents: the title is context the part itself may lack
+                    t = pl.get("text", "")
+                    return f"{pl['title']}: {t}" if workspace and pl.get("title") and not t.startswith("Photo:") else t
+                scores = self.reranker.score(query, [rr_text(p.payload) for p, _ in cand])
                 t["rerank"] = time.perf_counter() - a
                 order = sorted(zip(scores, range(1, len(cand) + 1), cand), key=lambda x: -x[0])[:k]
                 hits = [_hit(i, p, sc, dense_rank=d_rank.get(p.id), bm25_rank=b_rank.get(p.id), fused_score=fs,

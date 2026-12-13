@@ -117,6 +117,17 @@ class Registry:
             return c.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
 
 
+def merge_overlap(a: str, b: str, max_words: int = 80) -> str:
+    """Joins two consecutive parts, dropping the words they share (parts overlap by design)."""
+    if not a:
+        return b
+    aw, bw = a.split(), b.split()
+    for n in range(min(max_words, len(aw), len(bw)), 4, -1):
+        if aw[-n:] == bw[:n]:
+            return a + " " + " ".join(bw[n:])
+    return a + "\n" + b
+
+
 class WorkspaceDocs:
     """A workspace's documents inside the shared collection. Document ids are short slugs inside a workspace; the
     stored doc_id is "<workspace>/<slug>", which makes point IDs unique per workspace."""
@@ -137,7 +148,7 @@ class WorkspaceDocs:
     def add(self, wid: str, slug: str, text: str, title: str, filename: str | None = None, source: str = "upload",
             url: str | None = None) -> dict:
         r = self.updater.upsert_document(text, doc_id=self.key(wid, slug), title=title, filename=filename,
-                                         source=source, corpus="internal",
+                                         source=source, corpus="internal", context_title=True,
                                          extra={"workspace": wid, "slug": slug, **({"url": url} if url else {})})
         return {**r, "doc_id": slug}
 
@@ -155,6 +166,19 @@ class WorkspaceDocs:
         pts, _ = self.store.client.scroll(self.store.collection, scroll_filter=self._flt(wid, slug=slug), limit=2000,
                                           with_payload=True, with_vectors=False)
         return sorted((p.payload for p in pts), key=lambda p: p.get("chunk", 0))
+
+    def window(self, wid: str, slug: str, chunk: int, radius: int = 1) -> str:
+        """A part together with its neighbours (overlap removed): more context for the answer than the part alone."""
+        want = list(range(max(0, chunk - radius), chunk + radius + 1))
+        pts, _ = self.store.client.scroll(self.store.collection, limit=len(want), with_payload=["chunk", "text"],
+                                          with_vectors=False, scroll_filter=models.Filter(must=[
+                                              models.FieldCondition(key="workspace", match=models.MatchValue(value=wid)),
+                                              models.FieldCondition(key="slug", match=models.MatchValue(value=slug)),
+                                              models.FieldCondition(key="chunk", match=models.MatchAny(any=want))]))
+        text = ""
+        for p in sorted(pts, key=lambda p: p.payload.get("chunk", 0)):
+            text = merge_overlap(text, p.payload.get("text") or "")
+        return text
 
     def delete(self, wid: str, slug: str) -> dict:
         r = self.updater.delete(self.key(wid, slug))

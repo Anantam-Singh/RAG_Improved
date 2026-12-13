@@ -95,11 +95,12 @@ class Updater:
     # ------------------------------------------------------------------ whole documents (uploaded files)
     def upsert_document(self, text: str, doc_id: str, title: str, filename: str | None = None, source: str = "upload",
                         corpus: str = "internal", chunk_words: int = 180, overlap_words: int = 40,
-                        extra: dict | None = None) -> dict:
+                        extra: dict | None = None, context_title: bool = False) -> dict:
         """A file becomes N overlapping chunks, each its own point (ID = UUID5(doc_id#i)). Uploading the same doc_id
         again is a new version: chunks are overwritten in place and any leftover chunks of a longer old version are
         deleted, so no stale text can be retrieved. Identical content is skipped. `extra` is added to every chunk's
-        payload (e.g. the workspace it belongs to)."""
+        payload (e.g. the workspace it belongs to). With `context_title`, each chunk is encoded together with the document
+        title ("contextual chunk headers"), so a part that never names its subject is still found by it."""
         from .documents import chunk_text
         t0 = time.perf_counter()
         chunks = [c for c in (clean(c) for c in chunk_text(text, chunk_words, overlap_words)) if c]
@@ -112,8 +113,9 @@ class Updater:
                     "ms": round((time.perf_counter() - t0) * 1000, 1), "index_version": INDEX_VERSION}
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         version = (old.get("version", 1) + 1) if old else 1
-        dv = self.dense.encode_passages(chunks)
-        sv = self.sparse.encode_passages(chunks)
+        enc = [f"{title}\n{c}" for c in chunks] if context_title and title else chunks
+        dv = self.dense.encode_passages(enc)
+        sv = self.sparse.encode_passages(enc)
         payloads = [{"doc_id": doc_id, "passage_id": None, "chunk": i, "n_chunks": len(chunks), "title": title,
                      "filename": filename, "kind": "document", "source": source, "category": "document",
                      "version": version, "updated_at": now, "content_hash": content_hash(c), "doc_hash": doc_hash,
