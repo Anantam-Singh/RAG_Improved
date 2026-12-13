@@ -173,7 +173,7 @@ def public_config():
     from precisionrag.answer import available_keys
     return {"version": VERSION, "signup": signup_mode(), "answers": bool(available_keys()),
             "max_upload_mb": round(v1.max_upload_bytes() / 2**20, 1), "allowed_types": sorted(v1.ACCEPTED),
-            "document_types": sorted(ALLOWED), "photo_types": sorted(IMAGE_EXT),
+            "document_types": sorted(ALLOWED), "photo_types": sorted(IMAGE_EXT), "password_reset": __import__("precisionrag.mail", fromlist=["enabled"]).enabled(),
             "photo_descriptions": descriptions_enabled() and bool(available_keys())}
 
 

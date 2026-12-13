@@ -23,7 +23,8 @@ from . import db
 ROLES = ("viewer", "editor", "admin")
 RANK = {r: i for i, r in enumerate(ROLES)}
 SESSION_DAYS = 30
-SESSION_PREFIX, INVITE_PREFIX = "sess_", "inv_"
+SESSION_PREFIX, INVITE_PREFIX, RESET_PREFIX = "sess_", "inv_", "rst_"
+RESET_MINUTES = 60
 _lock = threading.Lock()
 _EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$")
 
@@ -39,6 +40,8 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS invites (
     id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, workspace_id TEXT NOT NULL, role TEXT NOT NULL,
     created_by TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, uses INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS resets (
+    token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS members_by_user ON members (user_id);
 """
 
@@ -186,6 +189,39 @@ class Accounts:
     def end_session(self, token: str) -> None:
         with _lock, self._conn() as c:
             c.execute("DELETE FROM sessions WHERE token_hash=?", (_sha(token or ""),))
+
+    # ------------------------------------------------------------------ password reset
+    def create_reset(self, email: str) -> tuple[dict, str] | None:
+        """A one-time reset token for this email's account, valid for an hour; None if there is no such account.
+        A new request replaces any earlier token."""
+        try:
+            email = clean_email(email)
+        except AccountError:
+            return None
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        if row is None:
+            return None
+        token, now = RESET_PREFIX + secrets.token_urlsafe(32), _now()
+        with _lock, self._conn() as c:
+            c.execute("DELETE FROM resets WHERE user_id=? OR expires_at < ?", (row["id"], _iso(now)))
+            c.execute("INSERT INTO resets VALUES (?,?,?)",
+                      (_sha(token), row["id"], _iso(now + timedelta(minutes=RESET_MINUTES))))
+        return self._user(row), token
+
+    def reset_password(self, token: str, password: str) -> dict:
+        """Sets a new password with a reset token (used once) and signs out every device."""
+        with self._conn() as c:
+            row = c.execute("SELECT u.* FROM resets r JOIN users u ON u.id = r.user_id WHERE r.token_hash=? "
+                            "AND r.expires_at > ?", (_sha(token or ""), _iso(_now()))).fetchone()
+        if row is None:
+            raise AccountError("This reset link has expired or was already used. Ask for a new one.")
+        check_new_password(password, row["email"])
+        with _lock, self._conn() as c:
+            c.execute("UPDATE users SET pw=? WHERE id=?", (hash_password(password), row["id"]))
+            c.execute("DELETE FROM resets WHERE user_id=?", (row["id"],))
+            c.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
+        return self._user(row)
 
     # ------------------------------------------------------------------ membership
     def add_member(self, wid: str, uid: str, role: str) -> None:

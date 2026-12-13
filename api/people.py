@@ -4,7 +4,7 @@ A sign-in returns a token; the web app sends it as `Authorization: Bearer <token
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from api import v1
@@ -106,6 +106,51 @@ def login(body: Login):
     user = acc().authenticate(body.email, body.password)
     if user is None:
         raise HTTPException(401, "The email or password is not correct.")
+    return _signed_in(user)
+
+
+class Forgot(BaseModel):
+    email: str = Field(..., max_length=254)
+
+
+class Reset(BaseModel):
+    token: str = Field(..., max_length=200)
+    password: str = Field(..., max_length=200)
+
+
+@router.post("/auth/forgot", status_code=202, dependencies=[Depends(login_limit)])
+def forgot(body: Forgot, request: Request, tasks: BackgroundTasks):
+    """Emails a password-reset link valid for an hour. The reply is the same whether or not the address has an
+    account, so it can't be used to find out who has one. Needs SMTP settings (see precisionrag/mail.py)."""
+    from precisionrag import mail
+    if not mail.enabled():
+        raise HTTPException(503, "Password reset by email is not set up on this server. Ask its administrator.")
+    r = acc().create_reset(body.email)
+    if r:
+        user, token = r
+        link = f"{mail.public_url(str(request.base_url))}/ui/#/reset/{token}"
+        # sent after the reply, so a known address doesn't answer more slowly than an unknown one
+        tasks.add_task(_send_quietly, user["email"], "Reset your PrecisionRAG password",
+                       f"Hello {user['name']},\n\nTo choose a new password, open this link within the next hour:\n\n"
+                       f"{link}\n\nIf you did not ask for this, ignore this email: your password stays the same.\n")
+    return {"status": "If an account exists for that address, an email with a reset link is on its way."}
+
+
+def _send_quietly(to: str, subject: str, body: str) -> None:
+    from precisionrag import mail
+    try:
+        mail.send(to, subject, body)
+    except Exception as e:      # logged for the operator; the person simply asks again
+        print(f"password reset email to {to.split('@')[-1]} failed: {type(e).__name__}")
+
+
+@router.post("/auth/reset", dependencies=[Depends(login_limit)])
+def reset(body: Reset):
+    """Sets a new password with the emailed token, signs out every other device and signs this one in."""
+    try:
+        user = acc().reset_password(body.token, body.password)
+    except AccountError as e:
+        raise HTTPException(400, str(e))
     return _signed_in(user)
 
 

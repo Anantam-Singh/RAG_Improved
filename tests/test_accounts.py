@@ -120,3 +120,28 @@ def test_deleting_a_workspace_removes_its_members(tmp_path):
     client.delete("/v1/workspace", headers=as_user(s))
     assert client.get("/v1/me", headers={"Authorization": f"Bearer {s['token']}"}).json()["workspaces"] == []
     assert Accounts(v1.STATE["registry"].path).members(s["workspaces"][0]["id"]) == []
+
+
+def test_password_reset_by_email(monkeypatch):
+    from unittest.mock import patch
+    from api.main import app  # noqa: F401
+    sent = []
+    assert client.post("/v1/auth/forgot", json={"email": "a@b.co"}).status_code == 503        # no SMTP set up
+    monkeypatch.setenv("SMTP_HOST", "smtp.test"); monkeypatch.setenv("SMTP_FROM", "rag@test")
+    monkeypatch.setenv("PUBLIC_URL", "https://rag.example.com/")
+    r = client.post("/v1/auth/signup", json={"name": "Rita", "email": "rita@example.com", "password": "first password 1",
+                                             "workspace_name": "Rita Co"})
+    old = r.json()["token"]
+    with patch("precisionrag.mail.send", side_effect=lambda to, subj, body: sent.append((to, body))):
+        a = client.post("/v1/auth/forgot", json={"email": "RITA@example.com"})
+        b = client.post("/v1/auth/forgot", json={"email": "nobody@example.com"})
+    assert a.status_code == b.status_code == 202 and a.json() == b.json() and len(sent) == 1   # same reply either way
+    to, body = sent[0]
+    token = body.split("#/reset/")[1].split()[0]
+    assert to == "rita@example.com" and "https://rag.example.com/ui/#/reset/rst_" in body
+    assert client.post("/v1/auth/reset", json={"token": token, "password": "short"}).status_code == 400
+    r = client.post("/v1/auth/reset", json={"token": token, "password": "second password 2"})
+    assert r.status_code == 200 and r.json()["token"].startswith("sess_")
+    assert client.get("/v1/me", headers={"Authorization": f"Bearer {old}"}).status_code == 401   # old devices out
+    assert client.post("/v1/auth/reset", json={"token": token, "password": "third password 3"}).status_code == 400
+    assert client.post("/v1/auth/login", json={"email": "rita@example.com", "password": "second password 2"}).status_code == 200
