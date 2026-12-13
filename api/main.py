@@ -20,7 +20,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from api import v1
+from api import people, v1
 from api.jobs import Jobs
 from api.security import answer_limit, require_read_key, require_write_key, signup_mode
 from precisionrag import changelog
@@ -103,6 +103,7 @@ app = FastAPI(title="PrecisionRAG", version=VERSION, lifespan=lifespan,
               description="Answers from your company's own documents, with citations. Create a workspace with "
                           "POST /v1/workspaces, then send its key in the X-API-Key header.")
 app.include_router(v1.router)
+app.include_router(people.router)
 
 if origins := [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]:
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
