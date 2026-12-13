@@ -324,9 +324,12 @@ async function refreshWs() {
 }
 
 /* ================================================================== ASK */
+const cleanAnswer = (t) => String(t || "").replace(/(\s*\n\s*(\[\d+\][\s,;]*)+)+\s*$/, "").trim();
+const citedIn = (t) => new Set([...String(t || "").matchAll(/\[(\d{1,2})\]/g)].map((m) => +m[1]));
 function renderAnswer(text, animate) {
   let i = 0;
-  return esc(text).split(/(\s+)/).map((w) => {
+  // glue each [n] to the word before it (U+2060 word joiner), so a citation never starts a line
+  return esc(cleanAnswer(text)).replace(/[ \t]+\[(\d{1,2})\]/g, "\u2060[$1]").split(/(\s+)/).map((w) => {
     if (!w || /^\s+$/.test(w)) return w;
     const html = w.replace(/\[(\d{1,2})\]/g, '<button type="button" class="cite" data-n="$1" aria-label="Source $1">$1</button>');
     return animate && !reduced ? `<span class="w wd" style="animation-delay:${Math.min(i++ * 22, 1600)}ms">${html}</span>` : `<span class="wd">${html}</span>`;
@@ -338,10 +341,15 @@ function messageHtml(m, idx, animate) {
   if (m.role === "q") return `<div class="msg-q">${esc(m.text)}</div>`;
   if (m.pending) return `<div class="msg-a"><div class="who"><span class="logo-mark"></span>Searching your documents</div><div class="thinking"><i></i><i></i><i></i></div></div>`;
   if (m.error) return `<div class="msg-a"><div class="error">${esc(m.error)}</div></div>`;
-  const srcs = (m.sources || []).map((s) => `<div class="src glass rim" data-n="${s.n}" id="s${idx}-${s.n}">
+  const card = (s) => `<div class="src glass rim" data-n="${s.n}" id="s${idx}-${s.n}">
       <div class="top"><span class="n">${s.n}</span><span class="t">${esc(s.title)}</span><span class="p">${s.parts > 1 ? `part ${s.part} of ${s.parts}` : ""}</span></div>
-      <div class="body">${esc(s.text)}</div></div>`).join("");
-  const head = `<div class="who"><span class="logo-mark"></span>${m.found ? `Answered from ${m.sources.length} passage${m.sources.length === 1 ? "" : "s"}` : "Searched your documents"}${m.ms ? ` · ${(m.ms / 1000).toFixed(1)} s` : ""}</div>`;
+      <div class="body">${esc(s.text)}</div></div>`;
+  const all = m.sources || [], cited = citedIn(m.answer);
+  const used = m.answer && cited.size ? all.filter((s) => cited.has(s.n)) : all, rest = all.filter((s) => !used.includes(s));
+  const srcs = used.map(card).join("");
+  const more = rest.length ? `<details class="more"><summary>${rest.length} other passage${rest.length === 1 ? "" : "s"} searched</summary><div class="sources">${rest.map(card).join("")}</div></details>` : "";
+  const nc = citedIn(m.answer).size || (m.sources || []).length;
+  const head = `<div class="who"><span class="logo-mark"></span>${m.found ? `Answered from ${nc} passage${nc === 1 ? "" : "s"}` : "Searched your documents"}${m.ms ? ` · ${(m.ms / 1000).toFixed(1)} s` : ""}</div>`;
   if (!m.found) {
     return `<div class="msg-a" data-i="${idx}">${head}<div class="notfound"><div class="ic">${I.search}</div><div><b>Not in your documents</b>
       <p>Nothing in this workspace answers that closely enough, so no answer was written. Try rephrasing, or <a href="#/library">add a document</a> that covers it.</p></div></div>
@@ -351,7 +359,7 @@ function messageHtml(m, idx, animate) {
     : `<div class="notfound"><div class="ic">${I.search}</div><div><b>Found passages, but no answer was written</b><p>${esc(m.note || "The answer service is not available right now.")} The passages below are what it would have used.</p></div></div>`;
   return `<div class="msg-a" data-i="${idx}">${head}${body}
     <div class="msg-tools">${m.answer ? `<button class="btn soft sm" data-copy="${idx}" type="button">${I.copy} Copy</button>` : ""}</div>
-    <div class="sources-label">Sources</div><div class="sources">${srcs}</div></div>`;
+    <div class="sources-label">Source${used.length === 1 ? "" : "s"}</div><div class="sources">${srcs}</div>${more}</div>`;
 }
 
 async function askPage(el) {
@@ -391,11 +399,12 @@ async function paintThread(animateLast) {
   th.querySelectorAll(".cite").forEach((b) => b.onclick = () => {
     const i = b.closest(".msg-a").dataset.i, c = document.getElementById(`s${i}-${b.dataset.n}`);
     if (!c) return;
+    const d = c.closest("details"); if (d) d.open = true;
     c.classList.add("open"); c.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
     c.classList.remove("flash"); void c.offsetWidth; c.classList.add("flash");
   });
   th.querySelectorAll(".src").forEach((c) => c.onclick = () => c.classList.toggle("open"));
-  th.querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => copy(S.chat[+b.dataset.copy].answer, "Answer copied"));
+  th.querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => copy(cleanAnswer(S.chat[+b.dataset.copy].answer), "Answer copied"));
   const last = th.lastElementChild;
   if (last) last.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "end" });
 }
