@@ -49,3 +49,30 @@ def test_jobs_without_a_database_still_work():
     jobs = Jobs()
     j = jobs.submit("text", {"workspace": "w"}, lambda: "ok")
     assert wait(jobs, j["id"])["result"] == "ok" and jobs.get("nope") is None
+
+
+def _req(ip="1.2.3.4", fwd=None):
+    from types import SimpleNamespace
+    return SimpleNamespace(client=SimpleNamespace(host=ip), headers={"x-forwarded-for": fwd} if fwd else {})
+
+
+def test_rate_limits_are_shared_between_processes(tmp_path, monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from api.security import RateLimiter
+    monkeypatch.setenv("RATE_LIMIT_DB", str(tmp_path / "rl.sqlite"))
+    monkeypatch.setenv("TEST_RATE", "3")
+    a, b = RateLimiter("TEST_RATE", 3), RateLimiter("TEST_RATE", 3)     # the same limit in two processes
+    a(_req()); b(_req()); a(_req())
+    with pytest.raises(HTTPException) as e:
+        b(_req())
+    assert e.value.status_code == 429 and int(e.value.headers["Retry-After"]) >= 1
+    a(_req("5.6.7.8"))                                                  # other people are not affected
+
+
+def test_client_address_behind_a_proxy(monkeypatch):
+    from api.security import client_ip
+    assert client_ip(_req("10.0.0.1", "203.0.113.9, 10.0.0.1")) == "10.0.0.1"     # not trusted by default
+    monkeypatch.setenv("TRUST_PROXY", "1")
+    assert client_ip(_req("10.0.0.1", "203.0.113.9, 10.0.0.1")) == "203.0.113.9"
+    assert client_ip(_req("10.0.0.1")) == "10.0.0.1"

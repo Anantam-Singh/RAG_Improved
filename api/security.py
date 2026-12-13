@@ -43,13 +43,29 @@ def require_read_key(x_api_key: str | None = Header(None)) -> None:
         _check(x_api_key)
 
 
+def client_ip(request: Request) -> str:
+    """The caller's address. Behind a reverse proxy (nginx, a load balancer) set TRUST_PROXY=1 so the address the
+    proxy saw is used (X-Forwarded-For); otherwise every user would share the proxy's address and its limits."""
+    if os.getenv("TRUST_PROXY", "").lower() in ("1", "true", "yes"):
+        fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if fwd:
+            return fwd[:64]
+    return request.client.host if request.client else "unknown"
+
+
+_RL_SCHEMA = """CREATE TABLE IF NOT EXISTS rate_hits (bucket TEXT NOT NULL, at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS rate_hits_b ON rate_hits(bucket, at);"""
+
+
 class RateLimiter:
-    """Sliding window per client IP, in memory (one API process; use a shared store when scaling out)."""
+    """Sliding window per client IP. In memory by default (one API process). Set RATE_LIMIT_DB to a SQLite file to
+    share the counts between several API processes on one machine."""
 
     def __init__(self, env: str, default: int, window: int = 60):
         self.env, self.default, self.window = env, default, window
         self.hits: dict[str, deque] = defaultdict(deque)
         self.lock = threading.Lock()
+        self._db_ready: str | None = None
 
     @property
     def limit(self) -> int:
@@ -58,20 +74,40 @@ class RateLimiter:
         except ValueError:
             return self.default
 
+    def _refuse(self, retry: float) -> None:
+        retry = max(1, int(retry))
+        per = "minute" if self.window == 60 else f"{self.window // 60} minutes" if self.window < 3600 else "hour"
+        raise HTTPException(429, f"Too many requests: limit is {self.limit} per {per}. Try again in {retry} s.",
+                            headers={"Retry-After": str(retry)})
+
+    def _shared(self, path: str, ip: str) -> None:
+        from precisionrag import db
+        if self._db_ready != path:
+            db.init(path, _RL_SCHEMA)
+            self._db_ready = path
+        bucket, now = f"{self.env}:{ip}", time.time()
+        with db.connect(path) as c:
+            c.execute("BEGIN IMMEDIATE")                  # one process at a time counts and records
+            c.execute("DELETE FROM rate_hits WHERE bucket = ? AND at <= ?", (bucket, now - self.window))
+            n, first = c.execute("SELECT count(*), min(at) FROM rate_hits WHERE bucket = ?", (bucket,)).fetchone()
+            if n >= self.limit:
+                c.rollback()
+                self._refuse(self.window - (now - first))
+            c.execute("INSERT INTO rate_hits (bucket, at) VALUES (?, ?)", (bucket, now))
+
     def __call__(self, request: Request) -> None:
         if self.limit <= 0:
             return
-        ip = request.client.host if request.client else "unknown"
+        ip = client_ip(request)
+        if path := os.getenv("RATE_LIMIT_DB"):
+            return self._shared(path, ip)
         now = time.monotonic()
         with self.lock:
             q = self.hits[ip]
             while q and now - q[0] > self.window:
                 q.popleft()
             if len(q) >= self.limit:
-                retry = max(1, int(self.window - (now - q[0])))
-                per = "minute" if self.window == 60 else f"{self.window // 60} minutes" if self.window < 3600 else "hour"
-                raise HTTPException(429, f"Too many requests: limit is {self.limit} per {per}. Try again in {retry} s.",
-                                    headers={"Retry-After": str(retry)})
+                self._refuse(self.window - (now - q[0]))
             q.append(now)
 
 
