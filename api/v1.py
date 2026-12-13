@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from api.security import answer_limit, require_signup_allowed, signup_limit, upload_limit
@@ -36,17 +36,22 @@ def bearer(authorization: str | None) -> str | None:
     return None
 
 
-def caller(authorization: str | None = Header(None, description="Bearer <sign-in token>"),
+def caller(request: Request, authorization: str | None = Header(None, description="Bearer <sign-in token>"),
            x_workspace: str | None = Header(None, description="workspace id, with a sign-in token"),
            x_api_key: str | None = Header(None, description="workspace API key (integrations)")) -> dict:
-    """Who is calling, for which workspace, with which role. A workspace API key acts as an admin of its workspace;
-    a signed-in person acts with their role in the workspace named by X-Workspace."""
+    """Who is calling, for which workspace, with which role. The workspace's main API key acts as an admin; other
+    keys act with the role they were created with; a signed-in person acts with their role in the workspace named
+    by X-Workspace."""
     reg = STATE["registry"]
     if x_api_key:
-        ws = reg.resolve(x_api_key)
-        if ws is None:
+        found = reg.resolve_key(x_api_key)
+        if found is None:
             raise HTTPException(401, "That workspace key is not valid.")
-        return {**ws, "role": "admin", "user": None}
+        ws, role, key = found
+        origin = (request.headers.get("origin") or "").rstrip("/").lower()
+        if key and key["origins"] and origin and origin not in key["origins"]:
+            raise HTTPException(403, "This key can't be used from this website.")
+        return {**ws, "role": role, "user": None, "key": key}
     token = bearer(authorization)
     if token:
         user = reg.accounts.session_user(token)
@@ -141,6 +146,43 @@ def rename_workspace(body: Rename, ws: dict = Depends(admin)):
         return STATE["registry"].rename(ws["id"], body.name)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+class NewKey(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    role: str = Field("viewer", description="viewer (ask and read), editor (also change documents) or admin")
+    origins: list[str] = Field(default_factory=list, max_length=20,
+                               description="websites allowed to use the key from a browser, e.g. https://www.example.com")
+
+
+@router.get("/widget")
+def widget_info(ws: dict = Depends(workspace)):
+    """What the website chat widget shows in its header."""
+    return {"name": ws["name"], "documents": STATE["docs"].stats(ws["id"]).get("documents", 0)}
+
+
+@router.get("/workspace/keys")
+def list_keys(ws: dict = Depends(admin)):
+    return {"keys": STATE["registry"].keys(ws["id"]), "main_key_hint": ws.get("key_hint")}
+
+
+@router.post("/workspace/keys", status_code=201)
+def create_key(body: NewKey, ws: dict = Depends(admin)):
+    """A named API key limited to a role. The key itself is returned only now; only a fingerprint is stored."""
+    if ws.get("key") and RANK[body.role] > RANK[ws["role"]]:
+        raise HTTPException(403, "A key can't create a key with more rights than its own.")
+    try:
+        info, key = STATE["registry"].create_key(ws["id"], body.name, body.role, body.origins)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"key": info, "api_key": key}
+
+
+@router.delete("/workspace/keys/{kid}")
+def revoke_key(kid: str, ws: dict = Depends(admin)):
+    if not STATE["registry"].revoke_key(ws["id"], kid):
+        raise HTTPException(404, "unknown key")
+    return {"status": "revoked"}
 
 
 @router.post("/workspace/key")

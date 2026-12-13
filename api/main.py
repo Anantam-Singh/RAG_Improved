@@ -131,6 +131,27 @@ WEB = Path(__file__).resolve().parents[1] / "web"
 app.mount("/ui", StaticFiles(directory=WEB, html=True), name="ui")
 
 
+# The website chat widget (web/widget.js) runs on customers' own sites and calls only these paths, with a viewer
+# key limited to those sites (checked in api/v1.caller). No cookies are used, so echoing the origin is safe.
+WIDGET_PATHS = ("/v1/ask", "/v1/answers/", "/v1/widget")
+
+
+@app.middleware("http")
+async def widget_cors(request, call_next):
+    origin = request.headers.get("origin")
+    if not origin or not request.url.path.startswith(WIDGET_PATHS):
+        return await call_next(request)
+    cors = {"Access-Control-Allow-Origin": origin, "Vary": "Origin", "Access-Control-Max-Age": "600",
+            "Access-Control-Allow-Headers": "Content-Type, X-API-Key", "Access-Control-Allow-Methods": "GET, POST"}
+    if request.method == "OPTIONS":
+        from fastapi.responses import Response as Plain
+        return Plain(status_code=204, headers=cors)
+    response = await call_next(request)
+    for k, v in cors.items():
+        response.headers.setdefault(k, v)
+    return response
+
+
 @app.middleware("http")
 async def headers(request, call_next):
     response = await call_next(request)
