@@ -38,6 +38,7 @@ class Hit:
     dense_rank: int | None = None
     bm25_rank: int | None = None
     fused_score: float | None = None
+    fused_rank: int | None = None     # position before re-ranking (1 = first in the fused list)
     title: str | None = None          # uploaded documents: file title, chunk number, total chunks
     chunk: int | None = None
     n_chunks: int | None = None
@@ -152,9 +153,9 @@ class Retriever:
                 a = time.perf_counter()
                 scores = self.reranker.score(query, [p.payload.get("text", "") for p, _ in cand])
                 t["rerank"] = time.perf_counter() - a
-                order = sorted(zip(scores, cand), key=lambda x: -x[0])[:k]
-                hits = [_hit(i, p, sc, dense_rank=d_rank.get(p.id), bm25_rank=b_rank.get(p.id), fused_score=fs)
-                        for i, (sc, (p, fs)) in enumerate(order, 1)]
+                order = sorted(zip(scores, range(1, len(cand) + 1), cand), key=lambda x: -x[0])[:k]
+                hits = [_hit(i, p, sc, dense_rank=d_rank.get(p.id), bm25_rank=b_rank.get(p.id), fused_score=fs,
+                             fused_rank=fr) for i, (sc, fr, (p, fs)) in enumerate(order, 1)]
             else:
                 hits = [_hit(i, p, fs, dense_rank=d_rank.get(p.id), bm25_rank=b_rank.get(p.id), fused_score=fs)
                         for i, (p, fs) in enumerate(fused[:k], 1)]
