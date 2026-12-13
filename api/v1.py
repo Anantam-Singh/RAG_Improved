@@ -490,6 +490,8 @@ def ask_stream(body: Question, ws: dict = Depends(asker)):
 
 def _log(ws: dict, body: Question, out: dict, ms: int, cached: bool = False) -> str | None:
     """Records the question for the workspace's insights; returns its id (used to give feedback)."""
+    from precisionrag import telemetry
+    telemetry.inc("prag_answers_total", outcome="cached" if cached else "answered" if out.get("found") else "not_found")
     log = STATE.get("questions")
     if not log:
         return None
@@ -542,9 +544,12 @@ def _answers():
 
 
 def _cache_get(key: tuple) -> dict | None:
+    from precisionrag import telemetry
     hit = _answers().get(key)
     if hit and time.time() - hit[0] < float(os.getenv("ANSWER_CACHE_TTL_HOURS", "24")) * 3600:
+        telemetry.inc("prag_answer_cache_total", result="hit")
         return hit[1]
+    telemetry.inc("prag_answer_cache_total", result="miss")
     return None
 
 

@@ -10,11 +10,13 @@ Production settings (all optional) are read from the environment — see api/sec
 """
 from __future__ import annotations
 
+import hmac
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import RedirectResponse
@@ -24,7 +26,7 @@ from pydantic import BaseModel, Field
 from api import people, v1
 from api.jobs import Jobs
 from api.security import answer_limit, require_read_key, require_write_key, signup_mode
-from precisionrag import changelog
+from precisionrag import changelog, telemetry
 from precisionrag.cache import ResultCache
 from precisionrag.config import get_settings
 from precisionrag.documents import ALLOWED
@@ -153,6 +155,22 @@ async def widget_cors(request, call_next):
 
 
 @app.middleware("http")
+async def measure(request, call_next):
+    """Request counts and durations per route template (e.g. /v1/documents/{doc_id}), for GET /metrics."""
+    t = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        route = request.scope.get("route")
+        path = getattr(route, "path", None) or ("/ui" if request.url.path.startswith("/ui") else "other")
+        telemetry.inc("prag_http_requests_total", route=path, method=request.method, status=f"{status // 100}xx")
+        telemetry.observe("prag_http_request_seconds", time.perf_counter() - t, route=path)
+
+
+@app.middleware("http")
 async def headers(request, call_next):
     response = await call_next(request)
     if request.url.path.startswith("/ui"):
@@ -172,6 +190,34 @@ def dashboard_data():
     """Every measured number for the web dashboard, read from results/."""
     from precisionrag.dashboard import dashboard
     return dashboard()
+
+
+@app.get("/health/live", include_in_schema=False)
+def live():
+    """Liveness for load balancers and orchestrators: the process answers. No database or Qdrant call."""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", include_in_schema=False)
+def ready():
+    """Readiness: Qdrant reachable and the workspace store loaded. 503 otherwise, so traffic goes elsewhere."""
+    from fastapi.responses import JSONResponse
+    docs = v1.STATE.get("docs")
+    try:
+        docs.store.client.get_collections()
+        return {"status": "ready"}
+    except Exception as e:
+        return JSONResponse({"status": "not ready", "reason": type(e).__name__}, status_code=503)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics(authorization: str | None = Header(None)):
+    """Prometheus metrics. If METRICS_TOKEN is set, send it as `Authorization: Bearer <token>`."""
+    from fastapi.responses import PlainTextResponse
+    token = os.getenv("METRICS_TOKEN")
+    if token and not hmac.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
+        raise HTTPException(401, "metrics need the METRICS_TOKEN")
+    return PlainTextResponse(telemetry.render(), media_type="text/plain; version=0.0.4")
 
 
 @app.get("/health")

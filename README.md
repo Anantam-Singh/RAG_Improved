@@ -125,6 +125,15 @@ To rebuild the MS MARCO benchmark indexes: `python -m scripts.make_eval_sets`, t
 > **Windows tip:** use `http://127.0.0.1`, not `localhost`. On Windows `localhost` tries IPv6 first, which added about
 > 2 seconds to every database call.
 
+### Monitoring
+
+- `GET /health/live`: the process answers. Use it for container and load-balancer checks; it touches nothing else.
+- `GET /health/ready`: Qdrant can be reached. Returns 503 when it can't, so a balancer sends traffic elsewhere.
+- `GET /metrics`: Prometheus text. It covers requests and durations per route (route templates such as
+  `/v1/documents/{doc_id}`, never real ids), language-model calls per purpose with outcome, duration and tokens, key
+  rotations after rate limits, answer-cache hits and misses, and answered vs not-found questions. No workspace or
+  user data appears in labels. Each worker process reports its own numbers, labelled with `pid`.
+
 ### Running it for other people
 
 Every setting is optional and read from the environment (see `.env.example` for the full list):
@@ -135,6 +144,7 @@ Every setting is optional and read from the environment (see `.env.example` for 
 | `SIGNUP_RATE_PER_HOUR`, `LOGIN_RATE_PER_MIN` | new workspaces per client IP per hour (5), sign-in attempts per minute (10) |
 | `ANSWER_RATE_PER_MIN`, `UPLOAD_RATE_PER_MIN` | per-client limits (defaults 30 and 20); over the limit returns 429 with `Retry-After` |
 | `WORKSPACE_ANSWERS_PER_MIN`, `MAX_DOCUMENTS_PER_WORKSPACE` | per-tenant fairness: answers per workspace per minute (120) whoever asks, and documents per workspace (5000) |
+| `METRICS_TOKEN` | if set, `GET /metrics` needs `Authorization: Bearer <token>` |
 | `MAX_UPLOAD_MB` | largest accepted file (default 25) |
 | `IMAGE_DESCRIPTIONS` | `off` keeps photos and scanned PDFs away from the vision model |
 | `ANSWER_CACHE`, `QUESTION_LOG`, `QUESTION_LOG_DAYS` | answer cache on/off; keep questions for insights (default 90 days) or not at all |
