@@ -3,64 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PrecisionRAG — ask your documents</title>
-<meta name="description" content="Upload documents and get cited answers. Hybrid search, cross-encoder re-ranking, and an honest “not found” when the answer is not there.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%231fb3c9'/%3E%3Cstop offset='.5' stop-color='%236e5ef0'/%3E%3Cstop offset='1' stop-color='%23ff935a'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Cpath d='M9 22 16 9l7 13' stroke='white' stroke-width='2.6' fill='none' stroke-linejoin='round'/%3E%3C/svg%3E">
-<script>document.documentElement.dataset.theme = localStorage.getItem("prag-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");</script>
+<title>PrecisionRAG · answers from your company's documents</title>
+<meta name="description" content="Upload your company's documents and get answers that quote them. When the answer is not in your documents, PrecisionRAG says so.">
+<meta name="theme-color" content="#f5f6f8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%239ad7ff'/%3E%3Cstop offset='.5' stop-color='%23c7b5ff'/%3E%3Cstop offset='1' stop-color='%23ffc2dc'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='16' cy='16' r='15' fill='url(%23g)'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23141518'/%3E%3C/svg%3E">
+<script>document.documentElement.dataset.theme = localStorage.getItem("prag-theme") || "light";</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=1.0.0">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css?v=2.0.0">
 </head>
 <body>
-<div class="field-bg" aria-hidden="true"><i></i><i></i><i></i></div>
-
-<header class="topbar">
-  <div class="wrap">
-    <div class="topbar-inner">
-      <a class="brand" href="#ask" aria-label="PrecisionRAG home">
-        <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"><path d="M5 18 12 5l7 13"/><path d="M8.2 12.5h7.6"/></svg></span>
-        <span class="brand-name">PrecisionRAG</span>
-      </a>
-      <nav class="tabs" id="tabs" aria-label="Main">
-        <span class="tab-glider" id="glider"></span>
-        <a href="#ask" data-view="ask">Ask</a>
-        <a href="#library" data-view="library">Library</a>
-        <a href="#search" data-view="search">Search lab</a>
-        <a href="#updates" data-view="updates">Live updates</a>
-        <button type="button" class="menu-btn" id="bench-btn" data-view="bench" aria-haspopup="true" aria-expanded="false">Benchmarks
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg></button>
-      </nav>
-      <div class="top-actions">
-        <div class="seg small" id="index-switch" title="Which index searches use"></div>
-        <div class="status-pill" id="status"><span class="dot"></span><span>Connecting…</span></div>
-        <button class="icon-btn" id="theme" type="button" title="Switch light / dark" aria-label="Switch light or dark theme">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
-        <button class="icon-btn" id="refresh" type="button" title="Reload status and results" aria-label="Reload">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
-      </div>
-    </div>
-  </div>
-</header>
-<div class="menu-pop" id="bench-menu" role="menu">
-  <a href="#compare" data-view="compare" role="menuitem">Comparison<small>Phase 1 vs Phase 2, with confidence intervals</small></a>
-  <a href="#dense" data-view="dense" role="menuitem">Phase 1 · Dense<small>The naive-RAG baseline</small></a>
-  <a href="#hybrid" data-view="hybrid" role="menuitem">Phase 2 · Hybrid<small>Dense + BM25, fused</small></a>
-  <a href="#hybrid_rerank" data-view="hybrid_rerank" role="menuitem">Phase 2 · Hybrid + re-ranker<small>What the app serves</small></a>
-  <a href="#scale" data-view="scale" role="menuitem">Scale · 100k vs 500k<small>Build time, memory, latency</small></a>
-</div>
-
-<main class="wrap main" id="view"></main>
-
-<footer class="footer">
-  <div class="wrap footer-inner">
-    <span>PrecisionRAG · answers you can check</span>
-    <span id="footer-info">Qdrant</span>
-  </div>
-</footer>
-<div class="drawer" id="drawer" aria-hidden="true"><div class="scrim" data-close></div><aside class="drawer-panel glass" id="drawer-panel" role="dialog" aria-modal="true"></aside></div>
+<div class="cursor-light" aria-hidden="true"></div>
+<div id="root"></div>
+<div class="drawer" id="drawer" aria-hidden="true"><div class="scrim" data-close></div><aside class="drawer-panel" id="drawer-panel" role="dialog" aria-modal="true" aria-label="Document"></aside></div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
-<script src="app.js?v=1.0.0"></script>
-<script src="product.js?v=1.0.0"></script>
+<script src="app.js?v=2.0.0"></script>
 </body>
 </html>
