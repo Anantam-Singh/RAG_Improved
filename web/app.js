@@ -337,7 +337,15 @@ function searchView() {
   </section>
   <section id="search-out"></section>`;
 }
+/** measured effect of topic filters on the 100k index (results/tags/topic_filter_test*.json), or null if not loaded */
+function topicEffect() {
+  const f = S.dash?.tags?.filter, t = f?.test_cpu || f?.test;
+  if (!t) return null;
+  const oracle = t["hybrid_rerank|oracle"]?.mrr_vs_none, auto = t["hybrid_rerank|auto2"];
+  return { oracle: oracle?.mean_diff, auto: auto?.mrr_vs_none?.mean_diff, acc: auto?.route_accuracy, n: t["hybrid_rerank|none"]?.n };
+}
 function hitsHtml(res, q, rt) {
+  const te = topicEffect();
   // A cached answer skips the whole pipeline: show how fast it really came back, and label the stored stage timings
   // as the first (uncached) run — otherwise an old, cold-GPU timing looks like the current speed.
   const head = res.cached
@@ -347,11 +355,11 @@ function hitsHtml(res, q, rt) {
   const sugg = !res.params?.topic && res.params?.suggested_topics;
   const suggLine = sugg ? `<div class="legend" style="margin-top:10px;align-items:center"><span>Narrow to a topic:</span>${sugg.map(([t, sc]) =>
     `<button type="button" class="chip blue" data-topic="${esc(t)}" style="border:0;cursor:pointer" title="similarity ${sc.toFixed(2)}">${esc(t)}</button>`).join("")}
-    <span class="sub" style="display:inline">· a correct topic raised MRR by 0.071 on 1,000 test questions</span></div>` : "";
+    ${te?.oracle != null ? `<span class="sub" style="display:inline">· a correct topic raised MRR by ${te.oracle.toFixed(3)} on ${te.n.toLocaleString()} test questions</span>` : ""}</div>` : "";
   const routed = res.params?.auto_topics;
   const routeLine = routed ? `<div class="callout" style="margin-top:12px">✨ <b>Auto topic routing:</b> searched only ${routed.map(([t, sc]) =>
-    `<span class="chip blue">${esc(t)} · ${sc.toFixed(2)}</span>`).join(" ")}. <span class="sub" style="display:inline">Experimental: on 1,000 held-out test questions it
-    guessed right 84% of the time but lowered MRR by 0.069 — when the guess is wrong, the answer is filtered out. A topic <b>you</b> pick correctly raised MRR by 0.071.</span></div>` : "";
+    `<span class="chip blue">${esc(t)} · ${sc.toFixed(2)}</span>`).join(" ")}. <span class="sub" style="display:inline">Experimental${te?.auto != null ? `: on ${te.n.toLocaleString()} held-out test questions it
+    guessed right ${Math.round(te.acc * 100)}% of the time but changed MRR by ${sgn(te.auto)}` : ""}. When the guess is wrong, the answer is filtered out.${te?.oracle != null ? ` A topic <b>you</b> pick correctly raised MRR by ${te.oracle.toFixed(3)}.` : ""}</span></div>` : "";
   const pr = res.params || {};
   const abstainLine = pr.answerable === false ? `<div class="callout warn" style="margin-top:12px">⚠ <b>No relevant passage found.</b>
     <span class="sub" style="display:inline">The best reranker score (${pr.top_score.toFixed(3)}) is below this deployment's threshold
@@ -366,6 +374,7 @@ function hitsHtml(res, q, rt) {
       <p>${highlight(h.text, q)}</p></div>`).join("") : '<div class="empty">No passages match this filter.</div>'}</div></div>`;
 }
 async function runSearch() {
+  if (!S.dash) await loadDash();   // measured numbers quoted next to the results
   const s = S.search, out = document.getElementById("search-out");
   if (!out || !s.q.trim()) return;
   out.innerHTML = `<div class="loading"><span class="spin"></span>Searching…</div>`;
