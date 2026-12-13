@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from api.security import answer_limit, require_signup_allowed, signup_limit, upload_limit
+from precisionrag.accounts import RANK
 from precisionrag import changelog
 from precisionrag import images as img
 from precisionrag.documents import ALLOWED, extract_text, slugify
@@ -29,11 +30,47 @@ def max_upload_bytes() -> int:
     return int(float(os.getenv("MAX_UPLOAD_MB", "25")) * 2**20)
 
 
-def workspace(x_api_key: str | None = Header(None, description="your workspace key")) -> dict:
-    ws = STATE["registry"].resolve(x_api_key)
-    if ws is None:
-        raise HTTPException(401, "A valid workspace key is needed (header X-API-Key).")
-    return ws
+def bearer(authorization: str | None) -> str | None:
+    if authorization and authorization[:7].lower() == "bearer ":
+        return authorization[7:].strip()
+    return None
+
+
+def caller(authorization: str | None = Header(None, description="Bearer <sign-in token>"),
+           x_workspace: str | None = Header(None, description="workspace id, with a sign-in token"),
+           x_api_key: str | None = Header(None, description="workspace API key (integrations)")) -> dict:
+    """Who is calling, for which workspace, with which role. A workspace API key acts as an admin of its workspace;
+    a signed-in person acts with their role in the workspace named by X-Workspace."""
+    reg = STATE["registry"]
+    if x_api_key:
+        ws = reg.resolve(x_api_key)
+        if ws is None:
+            raise HTTPException(401, "That workspace key is not valid.")
+        return {**ws, "role": "admin", "user": None}
+    token = bearer(authorization)
+    if token:
+        user = reg.accounts.session_user(token)
+        if user is None:
+            raise HTTPException(401, "Your sign-in has expired. Please sign in again.")
+        if not x_workspace:
+            raise HTTPException(400, "Choose a workspace (header X-Workspace).")
+        role, ws = reg.accounts.role(x_workspace, user["id"]), reg.get(x_workspace)
+        if role is None or ws is None:
+            raise HTTPException(404, "Workspace not found, or you are not a member of it.")
+        return {**ws, "role": role, "user": user}
+    raise HTTPException(401, "Please sign in (or send a workspace key in the X-API-Key header).")
+
+
+def at_least(role: str):
+    def check(ws: dict = Depends(caller)) -> dict:
+        if RANK[ws["role"]] < RANK[role]:
+            raise HTTPException(403, f"Your role ({ws['role']}) can't do this; it needs {role} rights. "
+                                     "Ask an admin of this workspace.")
+        return ws
+    return check
+
+
+workspace, editor, admin = at_least("viewer"), at_least("editor"), at_least("admin")
 
 
 class NewWorkspace(BaseModel):
@@ -62,23 +99,36 @@ class Question(BaseModel):
 
 
 # ---------------------------------------------------------------------------------------------- workspace
-@router.post("/workspaces", status_code=201, dependencies=[Depends(require_signup_allowed), Depends(signup_limit)])
-def create_workspace(body: NewWorkspace):
-    """Creates a workspace. The API key is returned ONCE; store it safely."""
+@router.post("/workspaces", status_code=201, dependencies=[Depends(signup_limit)])
+def create_workspace(body: NewWorkspace, authorization: str | None = Header(None),
+                     x_signup_token: str | None = Header(None)):
+    """Creates a workspace. Signed in: you become its admin. Without signing in (integrations): the workspace's API key
+    is returned ONCE; store it safely."""
+    reg = STATE["registry"]
+    token = bearer(authorization)
+    user = reg.accounts.session_user(token) if token else None
+    if token and user is None:
+        raise HTTPException(401, "Your sign-in has expired. Please sign in again.")
+    require_signup_allowed(x_signup_token)
     try:
-        ws, key = STATE["registry"].create(body.name)
+        ws, key = reg.create(body.name)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if user:
+        reg.accounts.add_member(ws["id"], user["id"], "admin")
+        return {"workspace": {**ws, "role": "admin"}}
     return {"workspace": ws, "api_key": key}
 
 
 @router.get("/workspace")
 def get_workspace(ws: dict = Depends(workspace)):
-    return {**ws, **STATE["docs"].stats(ws["id"])}
+    out = {"id": ws["id"], "name": ws["name"], "created_at": ws["created_at"], "role": ws["role"],
+           **STATE["docs"].stats(ws["id"])}
+    return {**out, "key_hint": ws["key_hint"]} if ws["role"] == "admin" else out
 
 
 @router.patch("/workspace")
-def rename_workspace(body: Rename, ws: dict = Depends(workspace)):
+def rename_workspace(body: Rename, ws: dict = Depends(admin)):
     try:
         return STATE["registry"].rename(ws["id"], body.name)
     except ValueError as e:
@@ -86,14 +136,14 @@ def rename_workspace(body: Rename, ws: dict = Depends(workspace)):
 
 
 @router.post("/workspace/key")
-def rotate_key(ws: dict = Depends(workspace)):
-    """Issues a new key. The current key stops working immediately."""
+def rotate_key(ws: dict = Depends(admin)):
+    """Issues a new API key for integrations. The current key stops working immediately."""
     return {"api_key": STATE["registry"].rotate_key(ws["id"])}
 
 
 @router.delete("/workspace")
-def delete_workspace(ws: dict = Depends(workspace)):
-    """Deletes the workspace, every document in it, and its key."""
+def delete_workspace(ws: dict = Depends(admin)):
+    """Deletes the workspace, every document and photo in it, its members, invitations and key."""
     STATE["docs"].delete_all(ws["id"])
     STATE["images"].delete_all(ws["id"])
     STATE["registry"].delete(ws["id"])
@@ -121,7 +171,7 @@ def _add_photo(wid: str, slug: str, data: bytes, title: str, filename: str) -> d
 
 @router.post("/documents", status_code=202, dependencies=[Depends(upload_limit)])
 async def upload(files: list[UploadFile] = File(...), title: str | None = Form(None), id: str | None = Form(None),
-                 ws: dict = Depends(workspace)):
+                 ws: dict = Depends(editor)):
     """Upload files (PDF, DOCX, TXT, MD, HTML) or photos (JPEG, PNG, WebP, HEIC…). Each becomes a document: text is
     split into overlapping parts; a photo is described by a vision model (what it shows and any text in it) and that
     description is indexed. The same id (default: from the file name) is a new version. One background job per file."""
@@ -149,7 +199,7 @@ async def upload(files: list[UploadFile] = File(...), title: str | None = Form(N
 
 
 @router.post("/documents/text", status_code=202, dependencies=[Depends(upload_limit)])
-def add_text(body: TextDoc, ws: dict = Depends(workspace)):
+def add_text(body: TextDoc, ws: dict = Depends(editor)):
     """Paste text (a policy, an FAQ, meeting notes…) as a document."""
     slug, title = slugify(body.id or body.title), body.title.strip()
     work = lambda: _add_text(ws["id"], slug, body.text, title, source="text")   # noqa: E731
@@ -157,7 +207,7 @@ def add_text(body: TextDoc, ws: dict = Depends(workspace)):
 
 
 @router.post("/documents/url", status_code=202, dependencies=[Depends(upload_limit)])
-def add_url(body: UrlDoc, ws: dict = Depends(workspace)):
+def add_url(body: UrlDoc, ws: dict = Depends(editor)):
     """Import a public web page, text file or PDF by its address. Importing the same address again updates it."""
     from precisionrag.fetch import FetchError, check_url, fetch, page_title
     try:
@@ -205,7 +255,7 @@ def document_image(doc_id: str, ws: dict = Depends(workspace)):
 
 
 @router.delete("/documents/{doc_id}")
-def delete_document(doc_id: str, ws: dict = Depends(workspace)):
+def delete_document(doc_id: str, ws: dict = Depends(editor)):
     STATE["images"].delete(ws["id"], doc_id)
     r = STATE["docs"].delete(ws["id"], doc_id)
     if r["status"] == "not_found":

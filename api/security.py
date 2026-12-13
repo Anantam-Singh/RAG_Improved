@@ -78,6 +78,7 @@ class RateLimiter:
 answer_limit = RateLimiter("ANSWER_RATE_PER_MIN", 30)
 upload_limit = RateLimiter("UPLOAD_RATE_PER_MIN", 20)
 signup_limit = RateLimiter("SIGNUP_RATE_PER_HOUR", 5, window=3600)
+login_limit = RateLimiter("LOGIN_RATE_PER_MIN", 10)          # sign-in and sign-up attempts per client IP
 
 
 def signup_mode() -> str:
