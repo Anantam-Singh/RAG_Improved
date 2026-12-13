@@ -1,0 +1,74 @@
+"""Access control and abuse protection for a public deployment. Everything is off by default for local use.
+
+    PRECISIONRAG_API_KEY=...      every write (upload, edit, delete) needs the header  X-API-Key: <key>
+    PRECISIONRAG_READ_KEY=1       also require the key for search and answers
+    ANSWER_RATE_PER_MIN=30        AI answers per client IP per minute (they cost LLM tokens)
+    UPLOAD_RATE_PER_MIN=20        uploads per client IP per minute
+"""
+from __future__ import annotations
+
+import hmac
+import os
+import threading
+import time
+from collections import defaultdict, deque
+
+from fastapi import Header, HTTPException, Request
+
+
+def _key() -> str | None:
+    return os.getenv("PRECISIONRAG_API_KEY") or None
+
+
+def auth_required() -> bool:
+    return _key() is not None
+
+
+def _check(given: str | None) -> None:
+    key = _key()
+    if key and not hmac.compare_digest((given or "").encode(), key.encode()):
+        raise HTTPException(401, "This action needs a valid API key (header X-API-Key).")
+
+
+def require_write_key(x_api_key: str | None = Header(None)) -> None:
+    _check(x_api_key)
+
+
+def require_read_key(x_api_key: str | None = Header(None)) -> None:
+    if os.getenv("PRECISIONRAG_READ_KEY", "").lower() in ("1", "true", "yes"):
+        _check(x_api_key)
+
+
+class RateLimiter:
+    """Sliding one-minute window per client IP, in memory (one API process; use a shared store when scaling out)."""
+
+    def __init__(self, env: str, default: int):
+        self.env, self.default = env, default
+        self.hits: dict[str, deque] = defaultdict(deque)
+        self.lock = threading.Lock()
+
+    @property
+    def limit(self) -> int:
+        try:
+            return int(os.getenv(self.env, self.default))
+        except ValueError:
+            return self.default
+
+    def __call__(self, request: Request) -> None:
+        if self.limit <= 0:
+            return
+        ip = request.client.host if request.client else "unknown"
+        now = time.monotonic()
+        with self.lock:
+            q = self.hits[ip]
+            while q and now - q[0] > 60:
+                q.popleft()
+            if len(q) >= self.limit:
+                retry = max(1, int(60 - (now - q[0])))
+                raise HTTPException(429, f"Too many requests: limit is {self.limit} per minute. Try again in {retry} s.",
+                                    headers={"Retry-After": str(retry)})
+            q.append(now)
+
+
+answer_limit = RateLimiter("ANSWER_RATE_PER_MIN", 30)
+upload_limit = RateLimiter("UPLOAD_RATE_PER_MIN", 20)
