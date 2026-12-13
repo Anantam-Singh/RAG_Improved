@@ -63,11 +63,11 @@ class Store:
         self._q = s["qdrant"]
 
     # ---------------------------------------------------------------- collection lifecycle
-    def recreate(self, quantization: str | None = None) -> None:
+    def recreate(self, quantization: str | None = None, drop: bool = True) -> None:
         """quantization="int8": int8 copy of the dense vectors in RAM, float32 originals on disk (results/scale/:
         −29% Qdrant memory at 500k, MRR@10 unchanged). Default comes from config.yaml qdrant.quantization."""
         q = quantization if quantization is not None else self._q.get("quantization", "none")
-        if self.client.collection_exists(self.collection):
+        if drop and self.client.collection_exists(self.collection):
             self.client.delete_collection(self.collection)
         int8 = q == "int8"
         self.client.create_collection(
@@ -121,7 +121,13 @@ class Store:
         """Creates the collection (empty, with all payload indexes) if it does not exist yet. True if created."""
         if self.exists():
             return False
-        self.recreate()
+        try:
+            self.recreate(drop=False)       # never delete: another API process may have created it a moment ago
+        except Exception:
+            if self.exists():
+                ensure_payload_indexes(self.client, self.collection)
+                return False
+            raise
         return True
 
     # ---------------------------------------------------------------- reads

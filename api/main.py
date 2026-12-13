@@ -16,6 +16,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -104,6 +105,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="PrecisionRAG", version=VERSION, lifespan=lifespan,
               description="Answers from your company's own documents, with citations. Create a workspace with "
                           "POST /v1/workspaces, then send its key in the X-API-Key header.")
+# compress JSON, HTML, CSS and JS (streamed answers, text/event-stream, are never buffered for compression)
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 app.include_router(v1.router)
 app.include_router(people.router)
 

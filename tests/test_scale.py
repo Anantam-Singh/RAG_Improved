@@ -76,3 +76,24 @@ def test_client_address_behind_a_proxy(monkeypatch):
     monkeypatch.setenv("TRUST_PROXY", "1")
     assert client_ip(_req("10.0.0.1", "203.0.113.9, 10.0.0.1")) == "203.0.113.9"
     assert client_ip(_req("10.0.0.1")) == "10.0.0.1"
+
+
+def test_responses_are_compressed_but_streams_are_not():
+    from fastapi.testclient import TestClient
+    from api.main import app
+    c = TestClient(app)
+    r = c.get("/ui/app.js", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and r.headers.get("content-encoding") == "gzip"
+    from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
+    assert "text/event-stream" in DEFAULT_EXCLUDED_CONTENT_TYPES
+
+
+def test_two_processes_creating_the_collection_never_delete_it():
+    from unittest.mock import MagicMock
+    from precisionrag.store import Store
+    s = Store.__new__(Store)
+    s.collection, s.client = "workspace_docs", MagicMock()
+    s.client.collection_exists.side_effect = [False, True]          # the other process won the race
+    s.recreate = MagicMock(side_effect=RuntimeError("already exists"))
+    s.client.get_collection.return_value.payload_schema = {}
+    assert s.ensure() is False and s.recreate.call_args.kwargs == {"drop": False}
