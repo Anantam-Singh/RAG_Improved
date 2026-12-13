@@ -1,49 +1,70 @@
 """Grounded answer generation: an LLM answers ONLY from the retrieved passages and cites them as [1]..[5].
 
-Retrieval quality is what this project measures; this module just shows the end of a RAG pipeline. It uses a
-different Groq model than the RAGAS judge, so it never eats into the judge's daily quota.
+Also: follow-up questions ("and for express shipping?") are rewritten into a standalone question before searching,
+using the last turns of the conversation, so the search engine sees what the person actually means.
+It uses a different Groq model than the RAGAS judge, so it never eats into the judge's daily quota.
 """
 from __future__ import annotations
 
-import time
+import re
 
-from .config import get_settings
-from .groq_quota import KeyPool, available_keys
+from .groq_quota import available_keys  # noqa: F401  (re-exported: /config uses it)
+from . import llm
 
 SYSTEM = ("You answer questions using ONLY the numbered passages provided. Cite the passages you use like [1] or [2]. "
           "If the passages do not contain the answer, say exactly: \"The retrieved passages do not contain the answer.\" "
           "Answer in at most 3 sentences.")
 
+SYSTEM_CHAT = ("You are a company's knowledge assistant. Answer using ONLY the numbered passages provided; earlier turns "
+               "are context for what the user means, not a source of facts. Cite every fact like [1] or [2]. If the "
+               "passages do not contain the answer, say exactly: \"The retrieved passages do not contain the answer.\" "
+               "Be concise: a short paragraph, or a short list when the answer has several items.")
 
 NO_PASSAGE = ("No relevant passage found: the best match scores below the reranker's confidence threshold, so no "
               "answer is generated.")
 
-_pool: KeyPool | None = None
+REWRITE = ("Rewrite the user's LAST question as one standalone search query, using the conversation to resolve words "
+           "like 'it', 'that', 'they' or 'what about…'. Keep names, numbers and terms exactly. If the question already "
+           "stands alone, repeat it unchanged. Output only the query, no quotes, no explanation.")
+
+_FOLLOW_UP = re.compile(r"\b(it|its|that|this|these|those|they|them|their|there|he|she|his|her|what about|how about|"
+                        r"and|also|same|else|instead|then|which one|the other|more)\b", re.I)
 
 
-def grounded_answer(question: str, passages: list[str]) -> dict:
-    global _pool
-    s = get_settings()
-    if _pool is None:
-        if not available_keys():
-            return {"answer": None, "error": "GROQ_API_KEY not set"}
-        _pool = KeyPool()
-    from groq import AuthenticationError, Groq, RateLimitError
+def _history_messages(history: list[dict] | None, turns: int = 3) -> list[dict]:
+    msgs: list[dict] = []
+    for h in (history or [])[-turns:]:
+        if h.get("q"):
+            msgs.append({"role": "user", "content": str(h["q"])[:2000]})
+        if h.get("a"):
+            msgs.append({"role": "assistant", "content": str(h["a"])[:3000]})
+    return msgs
+
+
+def answer_messages(question: str, passages: list[str], history: list[dict] | None = None) -> list[dict]:
     context = "\n\n".join(f"[{i}] {p}" for i, p in enumerate(passages, 1))
-    t = time.perf_counter()
-    while True:
-        try:
-            r = Groq(api_key=_pool.key, timeout=30).chat.completions.create(
-                model=s["groq"]["answer_model"], temperature=0, max_tokens=600,
-                messages=[{"role": "system", "content": SYSTEM},
-                          {"role": "user", "content": f"Passages:\n{context}\n\nQuestion: {question}"}])
-            text = r.choices[0].message.content or ""
-            if "</think>" in text:                 # some models prepend their reasoning
-                text = text.split("</think>", 1)[1]
-            return {"answer": text.strip(), "model": s["groq"]["answer_model"], "key": _pool.label,
-                    "ms": round((time.perf_counter() - t) * 1000, 1)}
-        except (RateLimitError, AuthenticationError) as e:   # key used up (or revoked) -> try the next one
-            if not _pool.rotate(s["groq"]["answer_model"], type(e).__name__):
-                return {"answer": None, "error": f"{type(e).__name__} on every Groq key: {str(e)[:200]}"}
-        except Exception as e:  # network etc. — the search result is still shown
-            return {"answer": None, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+    system = SYSTEM_CHAT if history else SYSTEM
+    return [{"role": "system", "content": system}, *_history_messages(history),
+            {"role": "user", "content": f"Passages:\n{context}\n\nQuestion: {question}"}]
+
+
+def grounded_answer(question: str, passages: list[str], history: list[dict] | None = None) -> dict:
+    r = llm.complete(answer_messages(question, passages, history), max_tokens=600)
+    return {"answer": r.get("text"), "error": r.get("error"), "model": r.get("model"), "ms": r.get("ms")}
+
+
+def needs_rewrite(question: str, history: list[dict] | None) -> bool:
+    return bool(history) and (len(question.split()) <= 8 or bool(_FOLLOW_UP.search(question)))
+
+
+def rewrite_query(question: str, history: list[dict] | None) -> str:
+    """A standalone version of a follow-up question; the question itself when there is nothing to resolve or the model
+    is unavailable."""
+    if not needs_rewrite(question, history):
+        return question
+    convo = "\n".join(f"User: {h.get('q', '')}\nAssistant: {(h.get('a') or '')[:600]}" for h in history[-3:])
+    r = llm.complete([{"role": "system", "content": REWRITE},
+                  {"role": "user", "content": f"Conversation:\n{convo}\n\nLast question: {question}"}], max_tokens=80)
+    lines = (r.get("text") or "").strip().strip('"').splitlines()
+    q = lines[0].strip().strip('"') if lines else ""
+    return q if 2 <= len(q) <= 400 else question
