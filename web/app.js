@@ -992,7 +992,8 @@ async function insightsPage(el, days = 30) {
 async function settingsPage(el) {
   await refreshWs();
   const ws = S.ws, origin = location.origin, admin = can("admin"), me = S.me.user;
-  const [{ members, roles }, invites] = await Promise.all([api("/v1/workspace/members"), admin ? api("/v1/workspace/invites").then((r) => r.invites) : []]);
+  const [{ members, roles }, invites, keys] = await Promise.all([api("/v1/workspace/members"), admin ? api("/v1/workspace/invites").then((r) => r.invites) : [],
+    admin ? api("/v1/workspace/keys").then((r) => r.keys) : []]);
   const roleHelp = { viewer: "reads and asks", editor: "also adds and deletes documents", admin: "also manages members, invitations and the workspace" };
   el.innerHTML = `<div class="page-head"><div><span class="eyebrow">Settings</span><h1>${esc(ws.name)}</h1><p>Created ${ago(ws.created_at)} · ${ws.documents} documents · ${members.length} member${members.length === 1 ? "" : "s"} · you are ${esc(ws.role)}</p></div></div>
   <div class="set-grid">
@@ -1014,9 +1015,20 @@ async function settingsPage(el) {
         <button class="btn ghost sm" data-revoke="${esc(i.id)}" type="button">Withdraw</button></div>`).join("")}</div>` : ""}</section>
     <section class="panel glass rim"><h2>Workspace name</h2>
       <form class="set-row" id="rn" style="margin-top:14px"><label class="field">Name<input class="input" name="name" required minlength="2" maxlength="80" value="${esc(ws.name)}"></label><button class="btn" type="submit">Save</button></form></section>
-    <section class="panel glass rim"><h2>API key for integrations</h2>
-      <p class="hint" style="margin:6px 0 14px">Connect other tools to this workspace. Send the key in the <code>X-API-Key</code> header. Only a fingerprint is stored. Full reference: <a href="/docs" target="_blank" rel="noopener">${esc(origin)}/docs</a></p>
-      <div class="keybox"><span>${esc(ws.key_hint)}</span><button class="btn soft sm" id="rot" type="button">Create a new key</button></div>
+    <section class="panel glass rim"><h2>API keys and website chat</h2>
+      <p class="hint" style="margin:6px 0 14px">Connect other tools, or add a chat box to your website. Keys go in the <code>X-API-Key</code> header; only a fingerprint is stored. Reference: <a href="/docs" target="_blank" rel="noopener">${esc(origin)}/docs</a></p>
+      <div class="members">
+        <div class="member"><span class="chip">admin</span><span class="who2"><b>Main key</b><span>${esc(ws.key_hint)}</span></span><button class="btn ghost sm" id="rot" type="button">Replace</button></div>
+        ${keys.map((k) => `<div class="member"><span class="chip">${esc(k.role)}</span><span class="who2"><b>${esc(k.name)}</b>
+          <span>${esc(k.key_hint)}${k.origins.length ? ` · website: ${esc(k.origins.join(", "))}` : ""} · ${k.last_used_at ? `used ${ago(k.last_used_at)}` : "never used"}</span></span>
+          <button class="btn ghost sm" data-revoke-key="${esc(k.id)}" type="button">Revoke</button></div>`).join("")}</div>
+      <form class="stack" id="nk" style="margin-top:16px">
+        <div class="set-row"><label class="field">Name<input class="input" name="name" required maxlength="60" placeholder="e.g. Help desk bot"></label>
+          <label class="field">Can<select class="input" name="role"><option value="viewer">ask and read (viewer)</option><option value="editor">also add and delete documents (editor)</option><option value="admin">do everything (admin)</option></select></label></div>
+        <label class="field">For a website chat box <span class="hint">optional: your site's address, e.g. https://www.example.com (several separated by spaces). Only viewer keys can be used on websites.</span>
+          <input class="input" name="origins" placeholder="https://www.example.com" autocomplete="off"></label>
+        <div><button class="btn" type="submit">Create key</button></div></form>
+      <div id="newkey"></div>
 <pre class="snippet"># ask
 curl -X POST ${esc(origin)}/v1/ask -H "X-API-Key: $PRAG_KEY" \\
      -H "Content-Type: application/json" -d '{"question": "How long do refunds take?"}'
@@ -1066,8 +1078,31 @@ curl -X POST ${esc(origin)}/v1/documents -H "X-API-Key: $PRAG_KEY" -F "files=@ha
     try { await api("/v1/workspace", { method: "PATCH", body: JSON.stringify({ name: e.target.elements.name.value }) }); toast("Name saved", "good"); reload(); }
     catch (err) { toast(err.message, "bad"); }
   };
+  const nk = document.getElementById("nk");
+  nk.elements.origins.oninput = () => { if (nk.elements.origins.value.trim()) nk.elements.role.value = "viewer"; };
+  nk.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = nk.elements, origins = f.origins.value.split(/[\s,]+/).filter(Boolean);
+    try {
+      const r = await post("/v1/workspace/keys", { name: f.name.value, role: f.role.value, origins });
+      const snippet = `<script src="${location.origin}/ui/widget.js" data-key="${r.api_key}" async></script>`;
+      document.getElementById("newkey").innerHTML = `<div class="notice" style="margin-top:14px">Copy the key now: it is shown only once.</div>
+        <div class="keybox" style="margin-top:10px"><span>${esc(r.api_key)}</span><button class="btn soft sm" id="cpk" type="button">${I.copy} Copy key</button></div>
+        ${origins.length ? `<p class="hint" style="margin:12px 0 6px">Paste this just before <code>&lt;/body&gt;</code> on ${esc(origins.join(", "))}:</p>
+        <div class="keybox"><span>${esc(snippet)}</span><button class="btn soft sm" id="cps" type="button">${I.copy} Copy</button></div>` : ""}
+        <button class="btn ghost sm" id="kdone" type="button" style="margin-top:10px">Done</button>`;
+      document.getElementById("cpk").onclick = () => copy(r.api_key, "Key copied");
+      document.getElementById("cps")?.addEventListener("click", () => copy(snippet, "Snippet copied"));
+      document.getElementById("kdone").onclick = () => reload();
+      nk.reset();
+    } catch (err) { toast(err.message, "bad"); }
+  };
+  el.querySelectorAll("[data-revoke-key]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Revoke this key? Anything using it stops working straight away.")) return;
+    try { await api(`/v1/workspace/keys/${b.dataset.revokeKey}`, { method: "DELETE" }); toast("Key revoked", "good"); reload(); } catch (err) { toast(err.message, "bad"); }
+  });
   document.getElementById("rot").onclick = async () => {
-    if (!confirm("Create a new API key? Any current key stops working straight away.")) return;
+    if (!confirm("Replace the main key? Anything using the current main key stops working straight away. Other keys keep working.")) return;
     try { const r = await post("/v1/workspace/key", {}); showNewKey(r.api_key); } catch (err) { toast(err.message, "bad"); }
   };
   document.getElementById("del").onsubmit = async (e) => {
