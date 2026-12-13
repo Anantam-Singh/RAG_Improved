@@ -43,9 +43,29 @@ const I = {
 /* ------------------------------------------------------------------ helpers */
 const authHeaders = () => ({ ...(store.session ? { Authorization: `Bearer ${store.session}` } : {}),
   ...(store.wsId ? { "X-Workspace": store.wsId } : {}) });
+const OFFLINE = "Can't reach the server. Check your connection, then try again.";
+let reconnecting = false;
 async function api(path, opts = {}) {
   const headers = { ...(opts.body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...authHeaders(), ...(opts.headers || {}) };
-  const r = await fetch(path, { ...opts, headers });
+  // Reads are safe to repeat: ride out a server restart (502/503/504 or no connection) and short rate limits.
+  // Anything that changes data is sent once, so it can never happen twice.
+  const safe = !opts.method || opts.method === "GET";
+  let r, waited = 0;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      r = await fetch(path, { ...opts, headers });
+    } catch {
+      r = null;
+    }
+    const retryable = !r || [502, 503, 504].includes(r.status) || (r.status === 429 && +(r.headers.get("Retry-After") || 99) <= 10);
+    if (!safe || !retryable || waited >= 45000) break;
+    if (!reconnecting && (!r || r.status !== 429)) { reconnecting = true; toast("Reconnecting to the server…"); }
+    const pause = r?.status === 429 ? (+r.headers.get("Retry-After") || 2) * 1000 : Math.min(1000 * 2 ** attempt, 8000);
+    await new Promise((res) => setTimeout(res, pause));
+    waited += pause;
+  }
+  if (r && reconnecting) { reconnecting = false; }
+  if (!r) throw new Error(OFFLINE);
   const body = await r.json().catch(() => ({}));
   if (r.status === 401 && store.session && !opts.noAuthRedirect) { signOut(body.detail || "Please sign in again."); throw new Error("signed out"); }
   if (!r.ok) {
@@ -599,7 +619,7 @@ function messageHtml(m, idx, animate) {
   const srcs = used.map(card).join("");
   const more = rest.length ? `<details class="more"><summary>${rest.length} other passage${rest.length === 1 ? "" : "s"} searched</summary><div class="sources">${rest.map(card).join("")}</div></details>` : "";
   const nc = citedIn(m.answer).size || (m.sources || []).length;
-  const head = `<div class="who"><span class="logo-mark"></span>${m.found ? `Answered from ${nc} passage${nc === 1 ? "" : "s"}` : "Searched your documents"}${m.ms ? ` · ${(m.ms / 1000).toFixed(1)} s` : ""}</div>${asked}`;
+  const head = `<div class="who"><span class="logo-mark"></span>${m.partial ? `Partly answered: the documents don't say exactly` : m.found ? `Answered from ${nc} passage${nc === 1 ? "" : "s"}` : "Searched your documents"}${m.ms ? ` · ${(m.ms / 1000).toFixed(1)} s` : ""}</div>${asked}`;
   if (!m.found && m.answer) {        // a photo was attached and nothing in the documents matched
     return `<div class="msg-a" data-i="${idx}">${head}<div class="answer">${renderAnswer(m.answer, animate)}</div>
       <p class="hint" style="margin:10px 0 0">Nothing in your documents matched, so this answer is about your photo only.</p>
@@ -705,7 +725,13 @@ function historyFor(slot) {
 
 // POST that reads server-sent events: onEvent(name, data) for each one
 async function postStream(path, body, onEvent) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, body: JSON.stringify(body) });
+  let r = null;
+  for (let wait = 1000; ; wait *= 2) {     // asking changes nothing, so it is safe to retry while the server restarts
+    try { r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, body: JSON.stringify(body) }); } catch { r = null; }
+    if ((r && ![502, 503, 504].includes(r.status)) || wait > 16000) break;
+    await new Promise((res) => setTimeout(res, wait));
+  }
+  if (!r) throw new Error(OFFLINE);
   if (!r.ok) {
     const b = await r.json().catch(() => ({}));
     if (r.status === 401 && store.session) { signOut(b.detail || "Please sign in again."); throw new Error("signed out"); }
@@ -746,7 +772,7 @@ async function ask(q, photo = null) {
       } else if (name === "token") {
         text += d; if (!raf) raf = requestAnimationFrame(paintText);
       } else if (name === "done") {
-        S.chat[slot] = { role: "a", id: d.id, found: d.found, answer: d.answer, sources: d.sources, searchedFor: d.searched_for, declined: d.declined, ms: performance.now() - t0, waitingNext: !!(d.found || d.declined) };
+        S.chat[slot] = { role: "a", id: d.id, found: d.found, answer: d.answer, sources: d.sources, searchedFor: d.searched_for, declined: d.declined, partial: d.partial, ms: performance.now() - t0, waitingNext: !!(d.found || d.declined) };
         cancelAnimationFrame(raf); raf = 0; paintThread(false);          // the finished answer now; suggestions follow
       } else if (name === "follow_ups") {
         S.chat[slot] = { ...S.chat[slot], followUps: d, waitingNext: false };
