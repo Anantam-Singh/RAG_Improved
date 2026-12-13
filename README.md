@@ -37,6 +37,10 @@ was kept.
   is "not in your documents", and the language model is not asked to make one up.
 - **Insights for admins.** How many questions were asked, how often the documents had the answer, the questions they
   could not answer (most asked first, with a button to add an answer), and the answers people marked as not helpful.
+- **Ask in any language.** A question that isn't in English is translated for the search (one short model call;
+  English questions skip it), its own wording is searched too, and the answer comes back in the asker's language,
+  still citing the English documents. On the sample workspace, Hindi, French, Spanish and German questions went from
+  0 of 4 found to 4 of 4 (`results/workspace/multilingual.json`).
 - **A chat box for the company's website.** One line to paste:
   `<script src="https://your-server/ui/widget.js" data-key="prag_…" async></script>`. Visitors get the same cited,
   streamed answers and suggested questions. The key in that line is visible to anyone, so website keys can only ask

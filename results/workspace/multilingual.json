@@ -1,0 +1,18 @@
+{
+  "what": "Questions in other languages against the English sample workspace (Northwind Travel), live server, 2026-12-14",
+  "method": "Before: the raw question sent to /v1/search (no translation). After: /v1/ask, which translates the search query to English (one short LLM call, only for questions that do not look English), also searches the original wording, and answers in the asker's language.",
+  "questions": [
+    {"q": "रिफंड में कितना समय लगता है?", "lang": "hi", "before": {"found": false, "top": "Warranty (sample)", "score": -9.249},
+     "after": {"found": true, "searched_for": "How long does it take for a refund?", "answer_language": "hi", "correct": true}},
+    {"q": "Combien de jours de congé avons-nous par an ?", "lang": "fr", "before": {"found": false, "top": "Warranty (sample)", "score": -11.445},
+     "after": {"found": true, "searched_for": "How many days of vacation do we have per year?", "answer_language": "fr", "correct": true}},
+    {"q": "¿Cuánto cuesta el envío exprés?", "lang": "es", "before": {"found": false, "top": "Taxi receipt December", "score": -11.498},
+     "after": {"found": true, "searched_for": "How much does express shipping cost?", "answer_language": "es", "correct": true}},
+    {"q": "Wie viel kostet der Team-Plan?", "lang": "de", "before": {"found": false, "top": "price-list", "score": -10.111},
+     "after": {"found": true, "searched_for": "How much does the Team Plan cost?", "answer_language": "de", "correct": true}},
+    {"q": "Quelle est la capitale de l'Australie ?", "lang": "fr", "off_topic": true,
+     "after": {"found": false, "searched_for": "What is the capital of Australia?", "correct": true}}
+  ],
+  "summary": {"answered_before": "0/4", "answered_after": "4/4", "off_topic_declined": "1/1",
+              "note": "5 hand-written questions: a sign, not a benchmark. The extra LLM call adds about 0.3-0.6 s; English questions skip it."}
+}
