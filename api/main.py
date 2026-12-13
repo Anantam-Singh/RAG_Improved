@@ -77,8 +77,9 @@ async def lifespan(app: FastAPI):
         ensure_payload_indexes(docs_store.client, docs_store.collection)
     docs_retriever = Retriever(docs_store, device=dev("docs"))
     docs_retriever.warmup()
-    jobs = Jobs()
-    v1.STATE.update(registry=Registry(), docs=WorkspaceDocs(docs_store), retriever=docs_retriever, jobs=jobs,
+    registry = Registry()
+    jobs = Jobs(path=os.getenv("JOBS_DB") or registry.path)      # job status shared by every API process
+    v1.STATE.update(registry=registry, docs=WorkspaceDocs(docs_store), retriever=docs_retriever, jobs=jobs,
                     images=ImageStore())
     # MS MARCO benchmark indexes, only if they have been built (scripts/build_index.py)
     state["retrievers"] = {}
