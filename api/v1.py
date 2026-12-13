@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
-from api.security import answer_limit, require_signup_allowed, signup_limit, upload_limit
+from api.security import answer_limit, require_signup_allowed, signup_limit, upload_limit, workspace_answer_limit
 from precisionrag.accounts import RANK
 from precisionrag import changelog
 from precisionrag import images as img
@@ -76,6 +76,12 @@ def at_least(role: str):
 
 
 workspace, editor, admin = at_least("viewer"), at_least("editor"), at_least("admin")
+
+
+def asker(ws: dict = Depends(workspace)) -> dict:
+    """A viewer, counted against the workspace's answers-per-minute (all its users and its website widget together)."""
+    workspace_answer_limit.hit("ws:" + ws["id"])
+    return ws
 
 
 class NewWorkspace(BaseModel):
@@ -225,6 +231,23 @@ def _add_photo(wid: str, slug: str, data: bytes, title: str, filename: str) -> d
     return {**r, "photo": True}
 
 
+def _room_for(ws: dict, slugs: list[str]) -> None:
+    """Refuses new documents past MAX_DOCUMENTS_PER_WORKSPACE (new versions of existing documents are always fine)."""
+    try:
+        cap = int(os.getenv("MAX_DOCUMENTS_PER_WORKSPACE", "5000"))
+    except ValueError:
+        cap = 5000
+    if cap <= 0:
+        return
+    have = STATE["docs"].stats(ws["id"]).get("documents", 0)
+    if have + len(slugs) <= cap:
+        return
+    new = [s for s in dict.fromkeys(slugs) if not STATE["docs"].get(ws["id"], s)]
+    if have + len(new) > cap:
+        raise HTTPException(403, f"This workspace is full: it holds {have} of {cap} documents. Delete some, or ask "
+                                 "the server's operator to raise MAX_DOCUMENTS_PER_WORKSPACE.")
+
+
 @router.post("/documents", status_code=202, dependencies=[Depends(upload_limit)])
 async def upload(files: list[UploadFile] = File(...), title: str | None = Form(None), id: str | None = Form(None),
                  ws: dict = Depends(editor)):
@@ -235,6 +258,7 @@ async def upload(files: list[UploadFile] = File(...), title: str | None = Form(N
     if (title or id) and len(files) != 1:
         raise HTTPException(400, "title and id can only be set when uploading a single file")
     limit, jobs = max_upload_bytes(), []
+    _room_for(ws, [slugify(id or f.filename or "document.txt") for f in files])
     for f in files:
         name = f.filename or "document.txt"
         if Path(name).suffix.lower() not in ACCEPTED:
@@ -265,6 +289,7 @@ async def upload(files: list[UploadFile] = File(...), title: str | None = Form(N
 def add_text(body: TextDoc, ws: dict = Depends(editor)):
     """Paste text (a policy, an FAQ, meeting notes…) as a document."""
     slug, title = slugify(body.id or body.title), body.title.strip()
+    _room_for(ws, [slug])
     work = lambda: _add_text(ws["id"], slug, body.text, title, source="text")   # noqa: E731
     return {"jobs": [_submit(ws, "text", {"name": title, "doc": slug, "bytes": len(body.text)}, work)]}
 
@@ -279,6 +304,7 @@ def add_url(body: UrlDoc, ws: dict = Depends(editor)):
         raise HTTPException(400, str(e))
     host = urlsplit(body.url).hostname or "page"
     slug = slugify(body.url.split("://", 1)[-1])
+    _room_for(ws, [slug])
 
     def work(wid=ws["id"]):
         final, data, ext = fetch(body.url)
@@ -380,7 +406,7 @@ def search(q: str = Query(..., min_length=1, max_length=2000), k: int = Query(5,
 
 
 @router.post("/ask", dependencies=[Depends(answer_limit)])
-def ask(body: Question, ws: dict = Depends(workspace)):
+def ask(body: Question, ws: dict = Depends(asker)):
     """Answers from this workspace's documents only, citing them as [n]. Photos among the sources are shown to the
     model too. You may attach a photo of your own (`image`), e.g. "what does our warranty say about this damage?".
     Send the earlier turns as `history` and follow-up questions ("and for managers?") are understood in context.
@@ -405,7 +431,7 @@ def ask(body: Question, ws: dict = Depends(workspace)):
 
 
 @router.post("/ask/stream", dependencies=[Depends(answer_limit)])
-def ask_stream(body: Question, ws: dict = Depends(workspace)):
+def ask_stream(body: Question, ws: dict = Depends(asker)):
     """Same as /v1/ask, streamed as server-sent events so the answer appears while it is written:
     `sources` (search done) → `token` pieces of text → `done` (the final answer, cleaned and with checked citations,
     plus the sources it cites). On failure: an `error` event."""

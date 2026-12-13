@@ -3,6 +3,8 @@
     PRECISIONRAG_API_KEY=...      every write (upload, edit, delete) needs the header  X-API-Key: <key>
     PRECISIONRAG_READ_KEY=1       also require the key for search and answers
     ANSWER_RATE_PER_MIN=30        AI answers per client IP per minute (they cost LLM tokens)
+    WORKSPACE_ANSWERS_PER_MIN=120 AI answers per workspace per minute, from all its users and its website widget
+    MAX_DOCUMENTS_PER_WORKSPACE=5000  documents (files, notes, pages, photos) one workspace may hold; 0 = no limit
     UPLOAD_RATE_PER_MIN=20        uploads per client IP per minute
     SIGNUP=open|token|closed      who may create a workspace (token: header X-Signup-Token = SIGNUP_TOKEN)
     SIGNUP_RATE_PER_HOUR=5        new workspaces per client IP per hour
@@ -96,9 +98,12 @@ class RateLimiter:
             c.execute("INSERT INTO rate_hits (bucket, at) VALUES (?, ?)", (bucket, now))
 
     def __call__(self, request: Request) -> None:
+        self.hit(client_ip(request))
+
+    def hit(self, ip: str) -> None:
+        """Counts one request for `ip` (or any other key, such as a workspace id); 429 when over the limit."""
         if self.limit <= 0:
             return
-        ip = client_ip(request)
         if path := os.getenv("RATE_LIMIT_DB"):
             return self._shared(path, ip)
         now = time.monotonic()
@@ -115,6 +120,9 @@ answer_limit = RateLimiter("ANSWER_RATE_PER_MIN", 30)
 upload_limit = RateLimiter("UPLOAD_RATE_PER_MIN", 20)
 signup_limit = RateLimiter("SIGNUP_RATE_PER_HOUR", 5, window=3600)
 login_limit = RateLimiter("LOGIN_RATE_PER_MIN", 10)          # sign-in and sign-up attempts per client IP
+# Per workspace, whoever asks: a website widget's visitors all have different IPs, so per-IP limits alone would let
+# one busy tenant use up the shared LLM budget. Cached answers still count (they are cheap, but keep it simple).
+workspace_answer_limit = RateLimiter("WORKSPACE_ANSWERS_PER_MIN", 120)
 
 
 def signup_mode() -> str:

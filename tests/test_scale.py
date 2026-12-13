@@ -97,3 +97,27 @@ def test_two_processes_creating_the_collection_never_delete_it():
     s.recreate = MagicMock(side_effect=RuntimeError("already exists"))
     s.client.get_collection.return_value.payload_schema = {}
     assert s.ensure() is False and s.recreate.call_args.kwargs == {"drop": False}
+
+
+def test_per_workspace_answer_limit_and_document_quota(env, monkeypatch):  # noqa: F811
+    from api import security, v1
+    monkeypatch.setenv("WORKSPACE_ANSWERS_PER_MIN", "2")
+    monkeypatch.setenv("ANSWER_RATE_PER_MIN", "100")
+    security.workspace_answer_limit.hits.clear()
+    _, h1 = new_ws()
+    _, h2 = new_ws("Second Co")
+    v1.STATE["retriever"].search.return_value.to_dict.return_value = {"hits": [], "params": {}, "timings_ms": {}}
+    ask = lambda h: client.post("/v1/ask", headers=h, json={"question": "hello there?", "follow_ups": False})  # noqa: E731
+    assert [ask(h1).status_code for _ in range(3)] == [200, 200, 429]
+    assert ask(h2).status_code == 200                       # another workspace is not affected
+    monkeypatch.setenv("MAX_DOCUMENTS_PER_WORKSPACE", "3")
+    v1.STATE["docs"].stats.return_value = {"documents": 3}
+    v1.STATE["docs"].get.side_effect = lambda wid, slug: [HIT] if slug == "handbook" else []
+    full = client.post("/v1/documents/text", headers=h1, json={"title": "New notes", "text": "x"})
+    assert full.status_code == 403 and "full" in full.json()["detail"]
+    ok = client.post("/v1/documents/text", headers=h1, json={"title": "Handbook", "text": "new version"})
+    assert ok.status_code == 202                            # a new version of an existing document is fine
+    v1.STATE["docs"].get.side_effect = None
+
+
+from tests.test_workspaces import HIT, client, env, new_ws  # noqa: E402,F401  (fixture)

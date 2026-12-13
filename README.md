@@ -134,6 +134,7 @@ Every setting is optional and read from the environment (see `.env.example` for 
 | `SIGNUP` | who can create workspaces: `open` (default), `token` (needs `SIGNUP_TOKEN`, the sign-up page asks for it), or `closed` (people join only by invitation) |
 | `SIGNUP_RATE_PER_HOUR`, `LOGIN_RATE_PER_MIN` | new workspaces per client IP per hour (5), sign-in attempts per minute (10) |
 | `ANSWER_RATE_PER_MIN`, `UPLOAD_RATE_PER_MIN` | per-client limits (defaults 30 and 20); over the limit returns 429 with `Retry-After` |
+| `WORKSPACE_ANSWERS_PER_MIN`, `MAX_DOCUMENTS_PER_WORKSPACE` | per-tenant fairness: answers per workspace per minute (120) whoever asks, and documents per workspace (5000) |
 | `MAX_UPLOAD_MB` | largest accepted file (default 25) |
 | `IMAGE_DESCRIPTIONS` | `off` keeps photos and scanned PDFs away from the vision model |
 | `ANSWER_CACHE`, `QUESTION_LOG`, `QUESTION_LOG_DAYS` | answer cache on/off; keep questions for insights (default 90 days) or not at all |
