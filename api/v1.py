@@ -437,6 +437,7 @@ def ask_stream(body: Question, ws: dict = Depends(asker)):
     plus the sources it cites). On failure: an `error` event."""
     import json
     from fastapi.responses import StreamingResponse
+    from precisionrag.answer import strip_partial_stream
     from precisionrag.llm import LLMUnavailable, stream
 
     def ev(name: str, data) -> str:
@@ -463,11 +464,16 @@ def ask_stream(body: Question, ws: dict = Depends(asker)):
             _cache_put(key, {**p["out"], "answer": None, "follow_ups": []})
             t = round((time.perf_counter() - t0) * 1000)
             yield ev("done", {**p["out"], "answer": None, "id": _log(ws, body, p["out"], t), "total_ms": t}); return
-        parts: list[str] = []
+        parts: list[str] = []          # exactly what the model wrote (the [partial] tag included)
         broken = False
-        try:
+
+        def written():
             for piece in stream(p["messages"], max_tokens=700, kind="vision" if p["vision"] else "answer"):
                 parts.append(piece)
+                yield piece
+
+        try:
+            for piece in strip_partial_stream(written()):
                 yield ev("token", piece)
         except LLMUnavailable as e:
             yield ev("error", {"detail": f"The answer could not be written ({e})."}); return
@@ -491,14 +497,16 @@ def ask_stream(body: Question, ws: dict = Depends(asker)):
 def _log(ws: dict, body: Question, out: dict, ms: int, cached: bool = False) -> str | None:
     """Records the question for the workspace's insights; returns its id (used to give feedback)."""
     from precisionrag import telemetry
-    telemetry.inc("prag_answers_total", outcome="cached" if cached else "answered" if out.get("found") else "not_found")
+    found = bool(out.get("found")) and not out.get("partial")
+    telemetry.inc("prag_answers_total", outcome="cached" if cached else "partial" if out.get("partial")
+                  else "answered" if found else "not_found")
     log = STATE.get("questions")
     if not log:
         return None
     try:
         user = ws.get("user") or {}
         return log.record(ws["id"], user.get("id") if isinstance(user, dict) else None, body.question,
-                          bool(out.get("found")), len(out.get("cited") or []), ms, cached)
+                          found, len(out.get("cited") or []), ms, cached)
     except Exception:      # insights must never break answering
         return None
 
@@ -635,9 +643,12 @@ def check_citations(answer: str | None, n_sources: int) -> tuple[str | None, lis
 
 
 def _finish(p: dict, text: str | None) -> dict:
-    from precisionrag.answer import is_refusal
+    from precisionrag.answer import is_refusal, split_partial
     out, used = dict(p["out"]), p["used"]
+    partial, text = split_partial(text)
     answer, cited = check_citations(clean_answer(text), len(used))
+    if partial and answer and not is_refusal(answer):
+        out["partial"] = True     # shown, but counted as a gap in the workspace's insights
     if is_refusal(answer):   # the model read the passages and found no answer: same as "not found"
         return {**out, "found": False, "sources": used[:3], "answer": None, "cited": [], "declined": True}
     if not p["found"] and used and cited:   # with the user's photo: the model did use a passage

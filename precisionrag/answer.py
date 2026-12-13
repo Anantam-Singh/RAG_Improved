@@ -11,20 +11,55 @@ import re
 from .groq_quota import available_keys  # noqa: F401  (re-exported: /config uses it)
 from . import llm
 
+PARTIAL_RULE = ("Never state as fact anything the passages do not say, even if it seems to follow. If the passages "
+                "answer the question, just answer it, with no remarks about details nobody asked for. Only when the "
+                "specific thing asked is not stated, but the passages cover its subject (for example the general rule "
+                "it is about), start your reply with the tag [partial], give what they do say, cited, and add one short "
+                "sentence saying the passages do not specify the rest. If the passages are about something else "
+                "entirely, say exactly: \"The retrieved passages do not contain the answer.\" Put each citation at "
+                "the end of the sentence it supports.")
+
 SYSTEM = ("You answer questions using ONLY the numbered passages provided. Cite the passages you use like [1] or [2]. "
-          "If the passages do not contain the answer, say exactly: \"The retrieved passages do not contain the answer.\" "
-          "Answer in at most 3 sentences. Answer in the language the question is written in.")
+          + PARTIAL_RULE + " Answer in at most 3 sentences. Answer in the language the question is written in.")
 
 SYSTEM_CHAT = ("You are a company's knowledge assistant. Answer using ONLY the numbered passages provided; earlier turns "
-               "are context for what the user means, not a source of facts. Cite every fact like [1] or [2]. If the "
-               "passages do not contain the answer, say exactly: \"The retrieved passages do not contain the answer.\" "
-               "Be concise: a short paragraph, or a short list when the answer has several items. Answer in the "
+               "are context for what the user means, not a source of facts. Cite every fact like [1] or [2]. "
+               + PARTIAL_RULE + " Be concise: a short paragraph, or a short list when the answer has several items. Answer in the "
                "language the question is written in.")
 
 NO_PASSAGE = ("No relevant passage found: the best match scores below the reranker's confidence threshold, so no "
               "answer is generated.")
 
 REFUSAL = "The retrieved passages do not contain the answer."
+
+
+_PARTIAL = re.compile(r"^\s*[*_`]*\[partial\][*_`]*[ \t]*:?\s*", re.I)
+
+
+def split_partial(text: str | None) -> tuple[bool, str | None]:
+    """(True, text without the tag) when the model marked its answer as partial."""
+    if text and (m := _PARTIAL.match(text)):
+        return True, text[m.end():]
+    return False, text
+
+
+def strip_partial_stream(pieces):
+    """The same for a stream of pieces: holds back only the first few characters until the tag is ruled out."""
+    head, decided = "", False
+    for piece in pieces:
+        if decided:
+            yield piece
+            continue
+        head += piece
+        probe = head.lstrip().lstrip("*_`").lower()
+        if len(probe) < 9 and "[partial]".startswith(probe):
+            continue                                   # could still be the tag
+        decided = True
+        _, rest = split_partial(head)
+        if rest:
+            yield rest
+    if not decided and head and not _PARTIAL.match(head):
+        yield head
 
 
 def is_refusal(text: str | None) -> bool:
